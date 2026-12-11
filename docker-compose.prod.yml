@@ -1,0 +1,164 @@
+# Production stack: Caddy (HTTPS) -> Next.js + FastAPI -> PostgreSQL, with ClamAV, a payment-reconciliation
+# scheduler and nightly pg_dump backups.
+# Usage (see PRODUCTION_DEPLOYMENT_GUIDE.md):
+#   cp deploy/production.env.example .env && edit .env          # compose variables (domain, image tag, DB password)
+#   cp backend/.env.production.example backend/.env.production   # application settings and secrets
+#   docker compose -f docker-compose.prod.yml up -d --build
+# Only ports 80/443 are published. Uploads go to S3-compatible storage (required in production).
+name: sofzenix
+
+x-restart: &restart
+  restart: unless-stopped
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  db:
+    image: postgres:16-alpine
+    <<: [*restart, *logging]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sofzenix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-sofzenix}
+    command: ["postgres", "-c", "max_connections=${PG_MAX_CONNECTIONS:-100}", "-c", "shared_buffers=256MB"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # no published port: reachable only on the internal network
+
+  clamav:
+    image: clamav/clamav:stable
+    <<: [*restart, *logging]
+    volumes:
+      - clamav:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 60s
+      timeout: 10s
+      start_period: 300s   # first signature download takes a few minutes
+      retries: 5
+
+  migrate:
+    # One-shot: alembic upgrade head + idempotent base seed (never demo data in production).
+    image: ${IMAGE_PREFIX:-sofzenix}/backend:${IMAGE_TAG:-latest}
+    build: ./backend
+    env_file: backend/.env.production
+    environment: &backend_env
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-sofzenix}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-sofzenix}
+      PUBLIC_WEB_URL: https://${DOMAIN:?set DOMAIN in .env}
+      CORS_ORIGINS: https://${DOMAIN}
+      COOKIE_SECURE: "true"
+      MALWARE_SCANNER: clamav
+      CLAMAV_HOST: clamav
+      LOG_FORMAT: json
+      SEED_DEMO: "0"
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+
+  backend:
+    image: ${IMAGE_PREFIX:-sofzenix}/backend:${IMAGE_TAG:-latest}
+    build: ./backend
+    <<: [*restart, *logging]
+    env_file: backend/.env.production
+    environment:
+      <<: *backend_env
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
+      FORWARDED_ALLOW_IPS: "*"   # only Caddy can reach this container (internal network)
+    command: ["serve"]
+    depends_on:
+      db: { condition: service_healthy }
+      clamav: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+
+  scheduler:
+    # Payment reconciliation every 10 min: recovers payments whose checkout callback and webhook were both missed,
+    # refunds duplicate captures, syncs pending refunds (python -m app.jobs reconcile; idempotent).
+    image: ${IMAGE_PREFIX:-sofzenix}/backend:${IMAGE_TAG:-latest}
+    <<: [*restart, *logging]
+    env_file: backend/.env.production
+    environment:
+      <<: *backend_env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "0"
+    command: ["sh", "-c", "while true; do python -m app.jobs reconcile || echo 'reconcile FAILED' >&2; sleep 600; done"]
+    depends_on:
+      backend: { condition: service_healthy }
+    healthcheck:
+      disable: true
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+
+  frontend:
+    image: ${IMAGE_PREFIX:-sofzenix}/frontend:${IMAGE_TAG:-latest}
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend:8000
+        # Permanent https origin: canonical/OG URLs, robots, sitemap and the HTTPS-only security headers.
+        SITE_URL: https://${DOMAIN:?set DOMAIN in .env}
+    environment:
+      SITE_URL: https://${DOMAIN}
+    <<: [*restart, *logging]
+    depends_on:
+      backend: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp, /app/.next/cache]
+    security_opt: ["no-new-privileges:true"]
+
+  caddy:
+    image: caddy:2-alpine
+    <<: [*restart, *logging]
+    environment:
+      DOMAIN: ${DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend: { condition: service_healthy }
+
+  backup:
+    # Nightly pg_dump (custom format) with retention; optional off-site upload hook (BACKUP_UPLOAD_CMD).
+    image: postgres:16-alpine
+    <<: [*restart, *logging]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-sofzenix}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-sofzenix}
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-20}   # 20:00 UTC = 01:30 IST
+      BACKUP_UPLOAD_CMD: ${BACKUP_UPLOAD_CMD:-}
+    volumes:
+      - ./deploy/backup.sh:/usr/local/bin/backup.sh:ro
+      - ./deploy/backup-loop.sh:/usr/local/bin/backup-loop.sh:ro
+      - backups:/backups
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup-loop.sh"]
+    depends_on:
+      db: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  clamav:
+  caddy_data:
+  caddy_config:
+  backups:

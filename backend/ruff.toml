@@ -1,0 +1,17 @@
+line-length = 128
+target-version = "py312"
+extend-exclude = ["alembic/versions"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "SIM", "C4"]
+ignore = [
+  "B008",   # FastAPI Depends() in argument defaults is idiomatic
+  "S101",   # assert in tests
+  "SIM108", # ternaries are not always clearer
+  "E731",   # small lambdas
+  "S311",   # random is not used for security
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S108", "B017"]
+"app/seed.py" = ["S105", "S106"]

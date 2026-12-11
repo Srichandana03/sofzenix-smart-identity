@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sofzenix
+          POSTGRES_PASSWORD: sofzenix
+          POSTGRES_DB: sofzenix
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U sofzenix" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check .
+      - name: Unit/integration tests (SQLite)
+        run: pytest -q
+      - name: Migrations on PostgreSQL (upgrade, downgrade, upgrade, drift check)
+        env:
+          DATABASE_URL: postgresql+psycopg://sofzenix:sofzenix@localhost:5432/sofzenix
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+          alembic check
+          python -m app.seed --demo
+      - name: Unit/integration tests (PostgreSQL, after the migration check; drops all tables)
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://sofzenix:sofzenix@localhost:5432/sofzenix
+        run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm run build
+
+  security:
+    # Dependency vulnerability audit. High/critical findings fail the build; lower severities are reported only.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Python dependencies (pip-audit, OSV/PyPI advisory data)
+        working-directory: backend
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt --strict --desc
+      - name: Static security rules (ruff "S" = bandit ruleset, part of the lint config)
+        working-directory: backend
+        run: |
+          pip install ruff
+          ruff check --select S .
+      - name: npm audit (fail on high/critical)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm audit --omit=dev --audit-level=high
+      - name: npm audit (full report, informational)
+        working-directory: frontend
+        continue-on-error: true
+        run: npm audit
+
+  docker:
+    # Production images must build; nothing is pushed.
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: false
+          tags: sofzenix/backend:ci
+      - name: Build frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          push: false
+          build-args: BACKEND_URL=http://backend:8000
+          tags: sofzenix/frontend:ci
+      - name: Validate production compose file
+        run: |
+          cp deploy/production.env.example .env
+          sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-only-not-a-secret/' .env
+          cp backend/.env.production.example backend/.env.production
+          docker compose -f docker-compose.prod.yml config --quiet
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Start backend (SQLite, dev adapters, staff MFA on)
+        working-directory: backend
+        env:
+          DATABASE_URL: sqlite:///./e2e.db
+          STORAGE_DIR: ./e2e-storage
+        run: |
+          pip install -r requirements.txt
+          alembic upgrade head && python -m app.seed --demo
+          nohup uvicorn app.main:app --port 8000 > ../backend.log 2>&1 &
+      - name: Build and start frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          nohup npm start > ../frontend.log 2>&1 &
+          npx wait-on http-get://localhost:3000 http-get://localhost:8000/api/v1/health
+      - name: Playwright
+        working-directory: frontend
+        run: |
+          npx playwright install --with-deps chromium
+          npm run e2e
+      - if: failure()
+        run: tail -n 200 backend.log frontend.log

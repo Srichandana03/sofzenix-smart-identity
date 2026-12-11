@@ -1,0 +1,4 @@
+Bitstream Vera fonts (Vera.ttf, VeraBd.ttf, VeraIt.ttf, VeraBI.ttf) are Copyright (c) 2003 by Bitstream, Inc.
+Bitstream Vera is a trademark of Bitstream, Inc. Redistributed unmodified under the Bitstream Vera Fonts
+Copyright license (as bundled with ReportLab). The fonts may be redistributed but not sold by themselves,
+and modified versions must not use the name "Bitstream" or "Vera".

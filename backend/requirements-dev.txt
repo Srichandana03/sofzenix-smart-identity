@@ -1,0 +1,8 @@
+-r requirements.txt
+pytest>=8
+pypdf>=4
+pypdfium2>=4
+zxing-cpp>=2.2
+ruff>=0.6
+pip-audit>=2.7  # dependency CVE audit (docs/SECURITY_REVIEW.md)
+bandit>=1.7  # static security lint

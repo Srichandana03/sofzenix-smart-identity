@@ -1,0 +1,64 @@
+# Python
+__pycache__/
+*.pyc
+backend/.venv/
+backend/*.db
+backend/storage/
+backend/.pytest_cache/
+.env
+.env.*
+!.env.example
+!.env.production.example
+# local integration stack secrets and run logs
+deploy/integration/.env
+deploy/integration/*.log
+# Node
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# Playwright
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/
+backend-e2e.log
+frontend-e2e.log
+backend/e2e.db
+backend/e2e-storage/
+
+# Client demo exports (encode a temporary LAN QR URL; regenerate with python -m scripts.demo_exports)
+demo-exports/*
+!demo-exports/README.md
+demo-exports-run.log
+backend-demo.log
+frontend-demo.log
+
+# handover / build artefacts
+dist/
+frontend-build.log
+# local demo / test run logs
+/*.log
+
+# SQLite journals, database backups and Git bundles (backups live outside the repository)
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.bundle
+*.dump
+backups/
+# AI assistant / editor session files
+.claude/
+*.jsonl
+# test and coverage artefacts
+**/test-results/
+**/playwright-report/
+.coverage
+htmlcov/
+.ruff_cache/

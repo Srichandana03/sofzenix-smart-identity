@@ -1,0 +1,302 @@
+# Local integration stack: the production topology with local stand-ins for the external providers.
+#   PostgreSQL 16 · ClamAV · Mailpit (SMTP test inbox) · SeaweedFS (S3-compatible) · FastAPI · payment
+#   reconciliation scheduler · Next.js · Caddy · nightly pg_dump backups · a pytest runner (profile "tools").
+# Payments use the in-process MOCK gateway (flagged "simulated" everywhere): no Razorpay credentials are configured.
+# This is NOT a production deployment and does not verify external providers. See deploy/integration/README.md.
+#
+#   sh deploy/integration/it.sh up | test | e2e | status | down | destroy
+#
+# Isolation: project "sofzenix-it", own networks/volumes/images. PostgreSQL sits on an internal-only network and
+# has no published port; ClamAV, SMTP and S3 are not published either. Only the web entry point (Caddy) and the
+# Mailpit inbox UI are published, on 127.0.0.1. The demo dev servers keep ports 3000/8000.
+name: sofzenix-it
+
+x-backend-env: &backend_env
+  APP_ENV: development            # mock payments + http://localhost are refused in production by design
+  DATABASE_URL: postgresql+psycopg://sofzenix:${IT_POSTGRES_PASSWORD:?run deploy/integration/make-env.sh}@db:5432/sofzenix
+  SECRET_KEY: ${IT_SECRET_KEY:?run deploy/integration/make-env.sh}
+  PUBLIC_WEB_URL: http://localhost:${IT_HTTP_PORT:-8088}
+  CORS_ORIGINS: http://localhost:${IT_HTTP_PORT:-8088}
+  COOKIE_SECURE: "false"
+  ADMIN_MFA_REQUIRED: "true"
+  STORAGE_BACKEND: s3
+  S3_BUCKET: sofzenix-it
+  S3_ENDPOINT_URL: http://s3:8333
+  S3_PUBLIC_ENDPOINT_URL: http://localhost:${IT_HTTP_PORT:-8088}   # presigned downloads go through Caddy
+  S3_REGION: us-east-1
+  S3_ACCESS_KEY: ${IT_S3_ACCESS_KEY:?run deploy/integration/make-env.sh}
+  S3_SECRET_KEY: ${IT_S3_SECRET_KEY:?run deploy/integration/make-env.sh}
+  MALWARE_SCANNER: clamav
+  CLAMAV_HOST: clamav
+  CLAMAV_PORT: "3310"
+  EMAIL_BACKEND: smtp
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  SMTP_STARTTLS: "false"           # Mailpit has no certificate; production SMTP uses STARTTLS
+  EMAIL_FROM: Sofzenix (local test) <no-reply@sofzenix.test>
+  SUPPORT_EMAIL: support@sofzenix.test
+  PAYMENT_PROVIDER: mock
+  SEED_ADMIN_EMAIL: admin@sofzenix.local
+  SEED_ADMIN_PASSWORD: ${IT_ADMIN_PASSWORD:?run deploy/integration/make-env.sh}
+  SEED_DEMO: "1"
+  LOG_FORMAT: json
+  RATE_LIMIT_LOGIN_PER_MINUTE: "30"
+
+x-hardening: &hardening
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+networks:
+  data:
+    internal: true                 # PostgreSQL: no route to the host or the internet
+  app: {}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    <<: *logging
+    environment:
+      POSTGRES_USER: sofzenix
+      POSTGRES_PASSWORD: ${IT_POSTGRES_PASSWORD}
+      POSTGRES_DB: sofzenix
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sofzenix -d sofzenix"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  clamav:
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    <<: *logging
+    volumes:
+      - clamav:/var/lib/clamav       # signature database survives restarts (freshclam keeps it current)
+    networks: [app]                  # outbound access for freshclam; port 3310 is not published
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 30s
+      timeout: 15s
+      start_period: 600s
+      retries: 5
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    <<: *logging
+    environment:
+      MP_MAX_MESSAGES: "2000"
+      MP_SMTP_AUTH_ACCEPT_ANY: "0"
+    networks: [app]
+    ports:
+      - "127.0.0.1:${IT_MAILPIT_PORT:-8025}:8025"   # inbox UI/API; SMTP (1025) stays internal
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  s3:
+    image: chrislusf/seaweedfs:latest
+    hostname: s3
+    restart: unless-stopped
+    <<: *logging
+    environment:
+      S3_ACCESS_KEY: ${IT_S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${IT_S3_SECRET_KEY}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '{"identities":[{"name":"sofzenix","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json
+        exec weed server -ip=s3 -ip.bind=0.0.0.0 -dir=/data -master.volumeSizeLimitMB=256 -volume.max=20 -s3 -s3.port=8333 -s3.config=/tmp/s3.json
+    volumes:
+      - s3data:/data
+    networks: [app]                  # not published; browsers reach presigned URLs through Caddy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+
+  s3-init:
+    # One-shot: create the private application bucket (idempotent).
+    image: sofzenix-it/backend:local
+    pull_policy: never
+    networks: [app]
+    environment: *backend_env
+    entrypoint: ["python", "-c"]
+    command:
+      - |
+        import boto3, botocore, os
+        c = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT_URL"], region_name="us-east-1",
+                         aws_access_key_id=os.environ["S3_ACCESS_KEY"], aws_secret_access_key=os.environ["S3_SECRET_KEY"])
+        for b in ("sofzenix-it", "sofzenix-it-test"):
+            try:
+                c.create_bucket(Bucket=b); print("created bucket", b)
+            except botocore.exceptions.ClientError as e:
+                if e.response["Error"]["Code"] not in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"): raise
+                print("bucket exists", b)
+    restart: "no"
+    depends_on:
+      s3: { condition: service_healthy }
+
+  migrate:
+    image: sofzenix-it/backend:local
+    build: ../../backend
+    environment: *backend_env
+    command: ["migrate"]
+    restart: "no"
+    networks: [data, app]
+    depends_on:
+      db: { condition: service_healthy }
+
+  backend:
+    image: sofzenix-it/backend:local
+    pull_policy: never
+    restart: unless-stopped
+    <<: [*hardening, *logging]
+    environment:
+      <<: *backend_env
+      RUN_MIGRATIONS: "0"
+      WEB_CONCURRENCY: "1"           # the mock gateway keeps pending payments in process memory
+      FORWARDED_ALLOW_IPS: "*"       # reachable only from Caddy/frontend on the private network
+    networks: [data, app]
+    depends_on:
+      db: { condition: service_healthy }
+      clamav: { condition: service_healthy }
+      mailpit: { condition: service_healthy }
+      s3-init: { condition: service_completed_successfully }
+      migrate: { condition: service_completed_successfully }
+
+  scheduler:
+    image: sofzenix-it/backend:local
+    pull_policy: never
+    restart: unless-stopped
+    <<: [*hardening, *logging]
+    environment:
+      <<: *backend_env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "0"
+      RECONCILE_INTERVAL: ${IT_RECONCILE_INTERVAL:-600}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - 'while true; do python -m app.jobs reconcile && date -u +%s > /tmp/last-reconcile || echo "reconcile FAILED" >&2; sleep "$$RECONCILE_INTERVAL"; done'
+    networks: [data, app]
+    healthcheck:
+      # healthy while the last successful run is younger than two intervals
+      test: ["CMD-SHELL", "test -f /tmp/last-reconcile && [ $$(( $$(date -u +%s) - $$(cat /tmp/last-reconcile) )) -lt $$(( 2 * RECONCILE_INTERVAL + 60 )) ]"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    depends_on:
+      backend: { condition: service_healthy }
+
+  frontend:
+    image: sofzenix-it/frontend:local
+    build:
+      context: ../../frontend
+      args:
+        BACKEND_URL: http://backend:8000
+        SITE_URL: http://localhost:${IT_HTTP_PORT:-8088}
+    environment:
+      SITE_URL: http://localhost:${IT_HTTP_PORT:-8088}
+    restart: unless-stopped
+    <<: *logging
+    read_only: true
+    tmpfs: [/tmp, /app/.next/cache]
+    security_opt: ["no-new-privileges:true"]
+    networks: [app]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    <<: *logging
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [app]
+    ports:
+      - "127.0.0.1:${IT_HTTP_PORT:-8088}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      frontend: { condition: service_healthy }
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    <<: *logging
+    environment:
+      PGHOST: db
+      PGUSER: sofzenix
+      PGPASSWORD: ${IT_POSTGRES_PASSWORD}
+      PGDATABASE: sofzenix
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAYS: "7"
+      BACKUP_HOUR_UTC: "20"
+    volumes:
+      - ../backup.sh:/usr/local/bin/backup.sh:ro
+      - ../backup-loop.sh:/usr/local/bin/backup-loop.sh:ro
+      - ../restore.sh:/usr/local/bin/restore.sh:ro
+      - backups:/backups
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup-loop.sh"]
+    networks: [data]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  tests:
+    # pytest runner: the backend source is mounted READ-ONLY (the SQLite demo database cannot be touched).
+    profiles: [tools]
+    image: sofzenix-it/backend-test:local
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile.test
+    working_dir: /src
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTEST_ADDOPTS: "-p no:cacheprovider"
+      TEST_DATABASE_URL: postgresql+psycopg://sofzenix:${IT_POSTGRES_PASSWORD}@db:5432/sofzenix_test
+      MIGRATIONS_DATABASE_URL: postgresql+psycopg://sofzenix:${IT_POSTGRES_PASSWORD}@db:5432/sofzenix_migrations
+      REQUIRE_TEST_DIALECT: postgresql
+      # Local service endpoints for tests/integration (each test switches the adapter on itself).
+      INTEGRATION: "1"
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_STARTTLS: "false"
+      MAILPIT_API: http://mailpit:8025
+      S3_ENDPOINT_URL: http://s3:8333
+      S3_BUCKET: sofzenix-it-test
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY: ${IT_S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${IT_S3_SECRET_KEY}
+    volumes:
+      - ../../backend:/src:ro
+      - ../../references:/references:ro  # client card PNGs and sample cards for the OCR tests
+    networks: [data, app]
+    depends_on:
+      db: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  clamav:
+  s3data:
+  backups:

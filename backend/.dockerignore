@@ -1,0 +1,13 @@
+.venv
+__pycache__
+*.pyc
+*.db
+storage
+e2e-storage
+.pytest_cache
+.ruff_cache
+.env
+.env.*
+!.env.example
+!.env.production.example
+tests/__pycache__

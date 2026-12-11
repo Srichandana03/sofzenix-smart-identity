@@ -1,0 +1,29 @@
+# Local integration reverse proxy (plain HTTP on 127.0.0.1 only). Same routing as deploy/Caddyfile, minus TLS:
+# /api/* -> FastAPI, private object storage downloads (presigned, path-style) -> SeaweedFS S3, everything else -> Next.js.
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	encode zstd gzip
+	request_body {
+		max_size 6MB
+	}
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+	# Presigned URLs are signed for this host (S3_PUBLIC_ENDPOINT_URL); Caddy keeps the Host header, so the
+	# signature still verifies at the S3 service. Without a valid signature the bucket answers 403.
+	handle /sofzenix-it/* {
+		reverse_proxy s3:8333
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
