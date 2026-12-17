@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Image from "next/image";
 import {
   BadgeCheck, Building2, CreditCard, Eye, FileUser, IdCard, Lock, Printer, QrCode, ShieldCheck, Upload, Users,
 } from "lucide-react";
@@ -7,6 +6,7 @@ import {
 import { Pricing, SampleCards } from "@/components/public/landing-live";
 import { SiteFooter, SiteHeader } from "@/components/public/site";
 import { ButtonLink } from "@/components/public/button-link";
+import { PremiumHome } from "@/components/site/home";
 import { COMMERCE_ENABLED } from "@/lib/features";
 
 export const metadata: Metadata = { alternates: { canonical: "/" } };
@@ -193,58 +193,7 @@ function CommerceHome() {
 }
 
 /** Final client scope: visitors only open published client details (link or QR); the administrator signs in. */
-function IdentityHome() {
-  return (
-    <div className="flex min-h-screen flex-col bg-[#0b0b0c] text-[#e6d3a3]">
-      <SiteHeader />
-      <main id="main" className="flex-1">
-        <section className="mx-auto grid max-w-5xl gap-10 px-4 py-16 md:grid-cols-[1.2fr_1fr] md:items-center">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold uppercase tracking-[0.2em] text-[#c9a961]">Sofzenix Smart Digital Identity</p>
-            <h1 className="mt-4 text-4xl font-semibold leading-tight text-[#c9a961] sm:text-5xl">
-              Digital visiting cards with a QR code.
-            </h1>
-            <p className="mt-5 max-w-xl text-lg text-[#bba985]">
-              Scan a Sofzenix QR code or open a client&apos;s link to see their published details: call, WhatsApp, email,
-              get directions or save the contact. No app, account or payment is needed.
-            </p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <ButtonLink size="lg" className="h-11 bg-[#c9a961] px-5 text-[#0b0b0c] hover:bg-[#c9a961]/90" href="/login">
-                Administrator sign in
-              </ButtonLink>
-            </div>
-          </div>
-          {/* Company branding: the original Sofzenix IT Solutions logo and company QR code, recoloured gold on black
-              (public/branding, made by backend/scripts/company_branding.py from references/company-branding). */}
-          <div aria-label="Sofzenix IT Solutions" role="group"
-               className="mx-auto flex w-full max-w-sm flex-col items-center gap-8 rounded-2xl border border-[#c9a961]/35 bg-[#121212] px-8 py-10 shadow-[0_0_0_1px_#0b0b0c,0_24px_60px_-30px_rgba(201,169,97,0.35)]">
-            <Image src="/branding/sofzenix-logo-gold.png" alt="Sofzenix IT Solutions logo" width={1326} height={818}
-                   unoptimized priority className="h-auto w-full max-w-[16rem]" />
-            <Image src="/branding/sofzenix-company-qr-gold.png" alt="Sofzenix company QR code (opens www.sofzenix.com)"
-                   width={330} height={330} unoptimized
-                   className="h-auto w-full max-w-[13.75rem] rounded-lg ring-1 ring-[#2a2414]" />
-          </div>
-        </section>
-        <section aria-label="About the platform" className="mx-auto max-w-5xl px-4 pb-16">
-          <ul className="grid gap-3 text-sm md:grid-cols-3">
-            {[
-              { icon: IdCard, t: "Digital visiting cards", d: "Contact actions and company details from each client's card." },
-              { icon: QrCode, t: "Stable QR codes", d: "Each client keeps their QR code. Updates appear without reprinting." },
-              { icon: ShieldCheck, t: "Managed by Sofzenix", d: "Only published details are visible. No sign-up for visitors." },
-            ].map((x) => (
-              <li key={x.t} className="flex gap-3 rounded-xl border border-[#2a2414] bg-[#121212] p-4">
-                <x.icon className="mt-0.5 size-5 shrink-0 text-[#c9a961]" aria-hidden />
-                <div><p className="font-medium text-[#e6d3a3]">{x.t}</p><p className="text-[#8f8162]">{x.d}</p></div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      </main>
-      <SiteFooter />
-    </div>
-  );
-}
 
 export default function Home() {
-  return COMMERCE_ENABLED ? <CommerceHome /> : <IdentityHome />;
+  return COMMERCE_ENABLED ? <CommerceHome /> : <PremiumHome />;
 }

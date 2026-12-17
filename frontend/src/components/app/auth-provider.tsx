@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, mayHaveSession } from "@/lib/api";
 import type { Me, MfaChallenge, Role } from "@/lib/types";
 
 interface AuthState {
@@ -25,6 +25,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   const reload = useCallback(async () => {
+    if (!mayHaveSession()) {
+      setMe(null);
+      setLoading(false);
+      return null;
+    }
     try {
       const m = await api.get<Me>("/auth/me");
       setMe(m);
@@ -40,7 +45,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let alive = true;
-    api.get<Me>("/auth/me").then(
+    // Visitors who never signed in (public profiles, homepage): no session probe, no 401s in the console.
+    const probe = mayHaveSession() ? api.get<Me>("/auth/me") : Promise.resolve(null);
+    probe.then(
       (m) => alive && setMe(m),
       (e) => {
         if (!(e instanceof ApiError) || e.status !== 401) console.error(e);

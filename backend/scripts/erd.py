@@ -6,7 +6,8 @@ from app.models import Base
 GROUPS = {
     "Identity & access": ["users", "roles", "user_roles", "auth_sessions", "verification_tokens", "consents"],
     "Companies": ["companies", "departments", "company_members", "company_invitations", "bulk_import_jobs"],
-    "Profiles": ["profiles", "visiting_card_details", "resume_details", "education", "work_experience", "skills",
+    "Profiles": ["profiles", "visiting_card_details", "customer_submissions",
+                 "resume_details", "education", "work_experience", "skills",
                  "projects", "certifications", "achievements", "languages", "social_links", "business_services",
                  "gallery_items", "profile_versions", "profile_reviews", "profile_privacy", "profile_access_grants",
                  "profile_access_requests", "profile_events", "media_assets"],

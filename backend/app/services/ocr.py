@@ -14,16 +14,26 @@ Rules
 from __future__ import annotations
 
 import io
+import os
 import re
-import threading
 from dataclasses import dataclass, field
 
 from PIL import Image, ImageOps
 
+from app.services.memory import HEAVY_WORK, release
+
 ENGINE_NAME = "RapidOCR 3 / PP-OCRv5 (en, ONNX Runtime)"
 MIN_SCORE = 0.5
 _engine = None
-_lock = threading.Lock()  # one recognition at a time keeps memory bounded on small servers
+# Inputs larger than this (longest side) are box-reduced right after decoding. Recognition always runs at <= 1600 px
+# (_resize), so this only drops pixels the pipeline would discard anyway, before the full-size copies are made.
+SHRINK_ABOVE = 3200
+SHRINK_TO = 1600
+# Text DETECTION runs on a copy whose longest side is at most this; memory grows with its pixel count (~230 MB per
+# megapixel with the PP-OCRv6 detector, the largest single cost on a 512 MB server). Recognition still reads every
+# found line from the full-resolution image, so the text itself is unaffected: on all reference cards the output
+# (fields, lines, QR codes) is identical to detection at the previous size (up to 1600 px, small cards upscaled).
+DET_MAX_SIDE = 960
 
 
 class OCRUnavailable(RuntimeError):
@@ -67,8 +77,14 @@ def _get_engine():
             from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
         except Exception as e:  # noqa: BLE001
             raise OCRUnavailable("The OCR engine is not installed on this server") from e
+        # Threads change speed only, never the result. ONNX Runtime would start one per CPU core of the HOST (a cloud
+        # container sees many cores it may not use), each with its own scratch buffers.
+        threads = max(1, min(int(os.environ.get("OCR_THREADS", "2")), os.cpu_count() or 1))
         _engine = RapidOCR(params={"Rec.lang_type": LangRec.EN, "Rec.ocr_version": OCRVersion.PPOCRV5,
-                                   "Rec.model_type": ModelType.MOBILE, "Global.log_level": "error"})
+                                   "Rec.model_type": ModelType.MOBILE, "Global.log_level": "error",
+                                   "Det.limit_type": "max", "Det.limit_side_len": DET_MAX_SIDE,
+                                   "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+                                   "EngineConfig.onnxruntime.inter_op_num_threads": 1})
     return _engine
 
 
@@ -150,18 +166,42 @@ def decode_qr(im: Image.Image) -> list[dict]:
     return list(found.values())
 
 
+def _shrink(im: Image.Image) -> Image.Image:
+    """Integer box reduction of a very large scan straight after decoding (band by band for transparent images, so
+    no full-size premultiplied copy is made). Scans up to SHRINK_ABOVE px are left exactly as they are."""
+    factor = max(im.size) // SHRINK_TO
+    if max(im.size) <= SHRINK_ABOVE or factor < 2:
+        return im
+    if im.mode in ("RGBA", "LA"):
+        return Image.merge(im.mode, [im.getchannel(i).reduce(factor) for i in range(len(im.mode))])
+    if im.mode in ("RGB", "L"):
+        return im.reduce(factor)
+    return im.convert("RGBA" if "transparency" in im.info else "RGB").reduce(factor)
+
+
 def read_side(data: bytes, side: str) -> CardReading:
-    with Image.open(io.BytesIO(data)) as src:
-        src.load()
-        qrs = decode_qr(src)
-        variants = preprocess(src)
-        scale = max(variants[0].size) / max(src.size)
-    with _lock:
+    # The whole side (decode, QR search, preprocessing, recognition) runs under HEAVY_WORK: one memory-heavy job at a
+    # time across OCR, photo and brochure processing, so concurrent requests never stack their peaks.
+    from app.services.storage import CARD_MAX_PIXELS
+
+    with HEAVY_WORK:
+        with Image.open(io.BytesIO(data)) as src:
+            if src.width * src.height > CARD_MAX_PIXELS:  # e.g. a card stored before the upload limit existed
+                raise OCRUnavailable(f"This card image is too large to read automatically (over "
+                                     f"{CARD_MAX_PIXELS // 1_000_000} megapixels). Please enter the details manually "
+                                     "or upload a smaller scan.")
+            src.load()
+            im = _shrink(src)
+            qrs = decode_qr(im)
+            variants = preprocess(im)
+            scale = max(variants[0].size) / max(im.size)
+            del im
         best = _run(variants[0], side)
         if len(best) < 3 and len(variants) > 1:
             alt = _run(variants[1], side)
             if _quality(alt) > _quality(best):
                 best = alt
+        del variants
     # drop "text" read inside a QR code's area (module patterns are sometimes taken for characters)
     boxes = [tuple(c * scale for c in q["box"]) for q in qrs]
 
@@ -307,11 +347,14 @@ def extract(front: bytes, back: bytes | None = None) -> dict:
     lines: list[Line] = []
     qrs: list[dict] = []
     text_by_side = {}
-    for side, data in sides:
-        r = read_side(data, side)
-        lines += r.lines
-        qrs += r.qr_codes
-        text_by_side[side] = "\n".join(ln.text for ln in r.lines)
+    try:
+        for side, data in sides:
+            r = read_side(data, side)
+            lines += r.lines
+            qrs += r.qr_codes
+            text_by_side[side] = "\n".join(ln.text for ln in r.lines)
+    finally:
+        release()  # hand the temporary image and tensor buffers back to the OS
     parsed = parse_fields(lines)
     raw = "\n\n".join(f"[{s}]\n{t}" for s, t in text_by_side.items() if t)
     return {"engine": ENGINE_NAME, "text": raw, "text_by_side": text_by_side,

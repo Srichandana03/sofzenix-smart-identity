@@ -3,12 +3,13 @@
 # (the one-shot "migrate" service in docker-compose.prod.yml), the server via `serve` (default).
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+# Memory (Render Free: 512 MB per service): glibc gives every thread its own heap arena (up to 8 x CPU cores), and
+# freed memory stays fragmented across them. Two arenas keep the server's footprint close to what it actually uses.
+ENV MALLOC_ARENA_MAX=2
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+COPY requirements.txt constraints.txt ./
+RUN pip install -r requirements.txt -c constraints.txt
 COPY . .
-# Download and verify the OCR models during the build, so the server never fetches them at runtime.
-RUN python -m app.services.ocr --warm
 RUN useradd --create-home --uid 10001 appuser \
  && mkdir -p /data/storage \
  && sed -i 's/\r$//' docker-entrypoint.sh && chmod 0755 docker-entrypoint.sh \

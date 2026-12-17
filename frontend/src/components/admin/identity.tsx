@@ -5,7 +5,7 @@
  * digital resumes, the searchable lists and the QR/PVC download actions. Backend: /api/v1/admin/identities.
  */
 import {
-  ArrowDown, ArrowUp, Download, ExternalLink, Eye, ImageUp, Plus, QrCode, Search, Trash2, X,
+  ArrowDown, ArrowUp, Crop, Download, ExternalLink, Eye, FileText, FileUp, ImageUp, Plus, QrCode, Search, Trash2, X,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -19,9 +19,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { VisitingCardSection } from "@/components/admin/visiting-card";
+import { CardDesignPicker } from "@/components/admin/card-design-picker";
+import { type PhotoSource, PhotoCropDialog, type SavedCrop } from "@/components/admin/photo-crop";
 import { api, download, errorMessage } from "@/lib/api";
+import { DEFAULT_DESIGN } from "@/lib/card-designs";
 import { COMMERCE_ENABLED } from "@/lib/features";
-import { date, initials } from "@/lib/format";
+import { brochureType, date, fileSize, initials } from "@/lib/format";
+import type { Brochure } from "@/lib/types";
+import { ButtonA } from "@/components/public/button-link";
 import { cn } from "@/lib/utils";
 
 export type IdentityType = "visiting" | "resume";
@@ -37,14 +42,15 @@ export type IdentityForm = {
   full_name: string; designation: string; company_name: string; mobile: string; whatsapp: string; email: string;
   website: string; office_address: string; maps_url: string; about_person: string; about_company: string;
   services: Row[]; products: Row[]; social_links: Row[]; additional_info: string;
-  photo_asset_id: string | null; logo_asset_id: string | null;
+  photo_asset_id: string | null; logo_asset_id: string | null; brochure_asset_id: string | null;
   card_front_asset_id: string | null; card_back_asset_id: string | null; ocr_text: string; card_qr_text: string;
   professional_summary: string; education: Row[]; experience: Row[]; skills: Row[]; projects: Row[];
-  certifications: Row[]; achievements: Row[];
+  certifications: Row[]; achievements: Row[]; card_design: string;
 };
 export type IdentityDetail = IdentitySummary & Omit<IdentityForm, "full_name" | "designation" | "company_name" | "mobile" | "email"> & {
-  logo_url: string | null; has_unpublished_changes: boolean; version: number;
+  logo_url: string | null; brochure: Brochure | null; has_unpublished_changes: boolean; version: number;
   card_front_url: string | null; card_back_url: string | null; ocr_engine: string | null; ocr_at: string | null;
+  submission: { id: string; reference: string; created_at: string } | null;
 };
 /** What /admin/identities/extract returns: suggestions only, never saved by itself. */
 export type Extraction = {
@@ -57,16 +63,16 @@ type Asset = { id: string; url: string; mime: string; width: number | null; heig
 export const KIND: Record<IdentityType, { one: string; many: string; list: string; add: string }> = {
   visiting: COMMERCE_ENABLED
     ? { one: "digital visiting card", many: "Digital visiting cards", list: "/admin/cards", add: "/admin/cards/new" }
-    : { one: "client", many: "Clients", list: "/admin/clients", add: "/admin/upload" },
+    : { one: "client", many: "Clients", list: "/admin/clients", add: "/admin/clients/new" },
   resume: { one: "employee digital resume", many: "Employee digital resumes", list: "/admin/resumes", add: "/admin/resumes/new" },
 };
 
-const EMPTY: IdentityForm = {
+export const EMPTY: IdentityForm = {
   full_name: "", designation: "", company_name: "", mobile: "", whatsapp: "", email: "", website: "", office_address: "",
   maps_url: "", about_person: "", about_company: "", services: [], products: [], social_links: [], additional_info: "",
-  photo_asset_id: null, logo_asset_id: null, card_front_asset_id: null, card_back_asset_id: null, ocr_text: "",
+  photo_asset_id: null, logo_asset_id: null, brochure_asset_id: null, card_front_asset_id: null, card_back_asset_id: null, ocr_text: "",
   card_qr_text: "", professional_summary: "", education: [], experience: [], skills: [],
-  projects: [], certifications: [], achievements: [],
+  projects: [], certifications: [], achievements: [], card_design: DEFAULT_DESIGN,
 };
 const RESUME_LISTS = ["education", "experience", "skills", "projects", "certifications", "achievements"] as const;
 
@@ -313,30 +319,143 @@ export function PngUpload({ label, kind, assetId, url, onChange, hint }: {
   );
 }
 
-/** A client's visiting card (front or back) as PNG. Stored exactly as uploaded; previewed at the card's proportions. */
-export function CardImageUpload({ side, assetId, url, onChange, required }: {
-  side: "front" | "back"; assetId: string | null; url: string | null;
-  onChange: (asset: { id: string; url: string } | null) => void; required?: boolean;
+const PHOTO_MAX_MB = 5;
+const PHOTO_TYPES = ["image/png", "image/jpeg"];
+
+/** The client's optional personal photograph (digital profile only; never printed on the physical card). PNG, JPG or
+ * JPEG up to 5 MB. The original is uploaded privately (checked, scaled down, metadata removed), then the crop editor
+ * opens: only the area the administrator applies becomes the photograph. "Adjust photo" reopens the editor on the
+ * original. The preview sits on black in the same circle the public profile uses. */
+export function ProfilePhotoUpload({ assetId, url, onChange }: {
+  assetId: string | null; url: string | null; onChange: (asset: { id: string; url: string } | null) => void;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const label = side === "front" ? "Card front" : "Card back (if available)";
+  const [editing, setEditing] = useState<{ source: PhotoSource; saved: SavedCrop | null; isNew: boolean } | null>(null);
   async function pick(file: File | undefined) {
     setError(null);
     if (!file) return;
-    if (file.type !== "image/png" && !file.name.toLowerCase().endsWith(".png")) {
-      setError("Please choose a PNG image of the card. JPG/JPEG files are not accepted.");
+    const name = file.name.toLowerCase();
+    if (!PHOTO_TYPES.includes(file.type) && !/\.(png|jpe?g)$/.test(name)) {
+      setError("Unsupported file type. Please upload a PNG, JPG or JPEG photograph.");
+      return;
+    }
+    if (file.size > PHOTO_MAX_MB * 1024 * 1024) {
+      setError(`The photograph is larger than ${PHOTO_MAX_MB} MB. Please choose a smaller file.`);
       return;
     }
     const form = new FormData();
-    form.append("side", side);
     form.append("file", file);
     setBusy(true);
     try {
-      const a = await api.upload<Asset>("/admin/identities/card-images", form);
-      onChange({ id: a.id, url: a.url });
+      const a = await api.upload<Asset>("/admin/identities/photo-sources", form);
+      setEditing({ source: { id: a.id, url: a.url, width: a.width ?? 1, height: a.height ?? 1 }, saved: null, isNew: true });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = "";
+    }
+  }
+  async function adjust() {
+    if (!assetId) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const r = await api.get<{ source: Asset | null; crop: SavedCrop | null; original_available: boolean; detail?: string }>(
+        `/admin/identities/photos/${assetId}/source`);
+      if (!r.original_available || !r.source) {
+        setError(r.detail ?? "The original photograph is no longer stored. Please upload the original again.");
+        return;
+      }
+      setEditing({ source: { id: r.source.id, url: r.source.url, width: r.source.width ?? 1, height: r.source.height ?? 1 },
+                   saved: r.crop, isNew: false });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>Profile photo</Label>
+      <div className="flex flex-wrap items-center gap-4">
+        <div className="grid size-36 shrink-0 place-items-center rounded-lg bg-[#0b0b0c] ring-1 ring-[#c9a961]/50">
+          {url && assetId ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={url} alt="Profile photo preview" data-testid="profile-photo-preview"
+                 className="size-28 rounded-full border-2 border-[#c9a961] bg-[#0b0b0c] object-cover" />
+          ) : <ImageUp className="size-7 text-[#c9a961]/70" aria-hidden />}
+        </div>
+        <div className="space-y-2">
+          <input ref={input} id={id} type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" className="sr-only"
+                 onChange={(e) => pick(e.target.files?.[0])} aria-describedby={`${id}-hint`} />
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => input.current?.click()}>
+              <ImageUp aria-hidden /> {busy ? "Please wait…" : assetId ? "Replace photo" : "Upload photo"}
+            </Button>
+            {assetId && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={adjust}>
+              <Crop aria-hidden /> Adjust photo</Button>}
+            {assetId && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(null); onChange(null); }}>
+              <Trash2 aria-hidden /> Remove photo</Button>}
+          </div>
+          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+            Optional. PNG, JPG or JPEG, up to {PHOTO_MAX_MB} MB. You choose the visible area before it is used. Not
+            printed on the physical visiting card. Changes are kept when you save and shown publicly when you publish.</p>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        </div>
+      </div>
+      <PhotoCropDialog open={!!editing} source={editing?.source ?? null} saved={editing?.saved ?? null}
+                       onCancel={() => setEditing(null)}
+                       onApplied={(photo) => {
+                         const isNew = editing?.isNew;
+                         setEditing(null);
+                         onChange(photo);
+                         toast.success(isNew ? (assetId ? "Photo replaced. Save to keep it." : "Photo added. Save to keep it.")
+                           : "Photo adjusted. Save to keep it.");
+                       }} />
+    </div>
+  );
+}
+
+const BROCHURE_TYPES = ["application/pdf", "image/png", "image/jpeg"];
+
+/** The client's optional company brochure (digital profile only; never on the physical card). PDF, PNG, JPG or JPEG,
+ * up to the server's BROCHURE_MAX_MB (2 MB by default, read from /admin/identities/upload-limits). The file is stored
+ * and served exactly as uploaded; the server checks the real type and refuses PDFs with scripts or attachments. */
+export function BrochureUpload({ info, identityId, onChange }: {
+  info: Brochure | null; identityId?: string; onChange: (brochure: Brochure | null) => void;
+}) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [maxMb, setMaxMb] = useState(2);
+  useEffect(() => {
+    api.get<{ brochure_max_mb: number }>("/admin/identities/upload-limits")
+      .then((r) => setMaxMb(r.brochure_max_mb)).catch(() => {});
+  }, []);
+  async function pick(file: File | undefined) {
+    setError(null);
+    if (!file) return;
+    if (!BROCHURE_TYPES.includes(file.type) && !/\.(pdf|png|jpe?g)$/.test(file.name.toLowerCase())) {
+      setError("Unsupported file type. Please upload the brochure as a PDF, PNG, JPG or JPEG file.");
+      return;
+    }
+    if (file.size > maxMb * 1024 * 1024) {
+      setError(`The brochure is larger than ${maxMb} MB. Please upload a smaller file.`);
+      return;
+    }
+    const form = new FormData();
+    form.append("file", file);
+    if (identityId) form.append("identity_id", identityId);
+    setBusy(true);
+    try {
+      const b = await api.upload<Brochure>("/admin/identities/brochures", form);
+      onChange(b);
+      toast.success(info ? "Brochure replaced. Save to keep it." : "Brochure uploaded. Save to keep it.");
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -346,24 +465,64 @@ export function CardImageUpload({ side, assetId, url, onChange, required }: {
   }
   return (
     <div className="space-y-2">
-      <Label htmlFor={id}>{label}{required && <span aria-hidden className="text-destructive"> *</span>}</Label>
-      <div className="grid aspect-[85.6/53.98] w-full max-w-sm place-items-center overflow-hidden rounded-lg bg-[repeating-conic-gradient(#e5e7eb_0%_25%,#f9fafb_0%_50%)] bg-[length:16px_16px] ring-1 ring-border">
-        {url && assetId ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={url} alt={`${label}: uploaded visiting card`} className="size-full object-contain" />
-        ) : <ImageUp className="size-7 text-muted-foreground" aria-hidden />}
+      <Label htmlFor={id}>Company brochure</Label>
+      <div className="flex flex-wrap items-center gap-4">
+        <div className="grid size-36 shrink-0 place-items-center rounded-lg bg-[#0b0b0c] ring-1 ring-[#c9a961]/50">
+          {info ? (
+            <div className="px-2 text-center">
+              <FileText className="mx-auto size-10 text-[#c9a961]" aria-hidden />
+              <p className="mt-2 text-xs font-semibold tracking-wide text-[#c9a961]">{brochureType(info.mime)}</p>
+            </div>
+          ) : <FileUp className="size-7 text-[#c9a961]/70" aria-hidden />}
+        </div>
+        <div className="min-w-0 flex-1 space-y-2">
+          {info && (
+            <div data-testid="brochure-file" className="min-w-0">
+              <p className="truncate text-sm font-medium" title={info.name}>{info.name}</p>
+              <p className="text-xs text-muted-foreground">{brochureType(info.mime)} · {fileSize(info.bytes)}</p>
+            </div>
+          )}
+          <input ref={input} id={id} type="file" accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg"
+                 className="sr-only" onChange={(e) => pick(e.target.files?.[0])} aria-describedby={`${id}-hint`} />
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => input.current?.click()}>
+              <FileUp aria-hidden /> {busy ? "Uploading…" : info ? "Replace brochure" : "Upload brochure"}
+            </Button>
+            {info && (
+              <ButtonA size="sm" variant="outline" href={info.view_url} target="_blank" rel="noopener noreferrer">
+                <Eye aria-hidden /> Preview brochure<span className="sr-only"> (opens in a new tab)</span>
+              </ButtonA>
+            )}
+            {info && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(null); onChange(null); }}>
+              <Trash2 aria-hidden /> Remove brochure</Button>}
+          </div>
+          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+            Optional. One brochure per client: PDF, PNG, JPG or JPEG, up to {maxMb} MB. Kept exactly as uploaded (all
+            pages, colours and layout). Not printed on the physical visiting card. Changes are kept when you save and
+            shown publicly when you publish.</p>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        </div>
       </div>
-      <input ref={input} id={id} type="file" accept="image/png,.png" className="sr-only" onChange={(e) => pick(e.target.files?.[0])}
-             aria-describedby={`${id}-hint`} />
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant={assetId ? "outline" : "default"} disabled={busy} onClick={() => input.current?.click()}>
-          <ImageUp aria-hidden /> {busy ? "Uploading…" : assetId ? "Replace PNG" : `Choose ${side} PNG`}
-        </Button>
-        {assetId && <Button type="button" size="sm" variant="ghost" onClick={() => onChange(null)}>Remove</Button>}
-      </div>
-      <p id={`${id}-hint`} className="text-xs text-muted-foreground">PNG only, up to 5 MB. The original file is kept unchanged.</p>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </div>
+  );
+}
+
+/** Card images uploaded with the retired "Upload Visiting Card" feature: kept with the record and shown read-only. */
+function EarlierCardImages({ front, back }: { front: string | null; back: string | null }) {
+  return (
+    <Section title="Visiting card images uploaded earlier" description="Kept with the client record. Not shown publicly.">
+      <div className="grid gap-6 md:grid-cols-2">
+        {([["Card front", front], ["Card back", back]] as const).map(([label, url]) => url && (
+          <figure key={label} className="space-y-2">
+            <figcaption className="text-sm font-medium">{label}</figcaption>
+            <div className="aspect-[85.6/53.98] w-full max-w-sm overflow-hidden rounded-lg bg-muted ring-1 ring-border">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={url} alt={`${label} uploaded earlier`} className="size-full object-contain" />
+            </div>
+          </figure>
+        ))}
+      </div>
+    </Section>
   );
 }
 
@@ -426,12 +585,18 @@ function fromDetail(d: IdentityDetail): IdentityForm {
     whatsapp: s(d.whatsapp), email: s(d.email), website: s(d.website), office_address: s(d.office_address),
     maps_url: s(d.maps_url), about_person: s(d.about_person), about_company: s(d.about_company), services: d.services,
     products: d.products, social_links: d.social_links, additional_info: s(d.additional_info),
-    photo_asset_id: d.photo_asset_id, logo_asset_id: d.logo_asset_id, card_front_asset_id: d.card_front_asset_id,
+    photo_asset_id: d.photo_asset_id, logo_asset_id: d.logo_asset_id, brochure_asset_id: d.brochure_asset_id,
+    card_front_asset_id: d.card_front_asset_id,
     card_back_asset_id: d.card_back_asset_id, ocr_text: s(d.ocr_text), card_qr_text: s(d.card_qr_text),
     professional_summary: s(d.professional_summary),
     education: d.education, experience: d.experience, skills: d.skills, projects: d.projects,
-    certifications: d.certifications, achievements: d.achievements,
+    certifications: d.certifications, achievements: d.achievements, card_design: d.card_design,
   };
+}
+
+/** A submission's details (routes.submissions) as form values. */
+export function formFrom(d: Partial<Record<keyof IdentityForm, unknown>>): IdentityForm {
+  return Object.fromEntries(Object.entries(EMPTY).map(([k, blank]) => [k, d[k as keyof IdentityForm] ?? blank])) as IdentityForm;
 }
 
 /** Payload for the API: empty strings become null and blank rows are dropped (nothing invented, nothing empty saved). */
@@ -446,8 +611,9 @@ function toPayload(f: IdentityForm, type: IdentityType) {
     maps_url: n(f.maps_url), about_person: n(f.about_person), about_company: n(f.about_company),
     services: clean(f.services), products: clean(f.products), social_links: clean(f.social_links).filter((r) => r.url),
     additional_info: n(f.additional_info), photo_asset_id: f.photo_asset_id, logo_asset_id: f.logo_asset_id,
+    brochure_asset_id: f.brochure_asset_id,
     card_front_asset_id: f.card_front_asset_id, card_back_asset_id: f.card_back_asset_id, ocr_text: n(f.ocr_text),
-    card_qr_text: n(f.card_qr_text),
+    card_qr_text: n(f.card_qr_text), card_design: f.card_design,
   };
   if (type !== "resume") return base;
   return { ...base, professional_summary: n(f.professional_summary),
@@ -457,17 +623,25 @@ function toPayload(f: IdentityForm, type: IdentityType) {
 type CompanyDefaults = { name: string; website: string; about: string; email: string; phone: string; whatsapp: string; address: string; maps_url: string; logo_asset_id: string };
 
 // ------------------------------------------------------------------ form
-export function IdentityEditor({ type, initial, onSaved, prefill, extraction, cardUrls }: {
+/** Reviewing a customer submission in this same form (components/admin/submissions.tsx). */
+export type SubmissionMode = {
+  photoUrl: string | null; brochure: Brochure | null;
+  onSave: (body: object) => Promise<void>; onApprove: (body: object, publish: boolean) => Promise<void>;
+};
+
+export function IdentityEditor({ type, initial, onSaved, prefill, extraction, cardUrls, submission }: {
   type: IdentityType; initial?: IdentityDetail; onSaved?: (d: IdentityDetail) => void;
-  /** New client from an uploaded card: values suggested by OCR (all editable) and the uploaded card images. */
+  /** Prefilled values (a customer submission) and card images uploaded earlier (retired card upload). */
   prefill?: Partial<IdentityForm>; extraction?: Extraction | null; cardUrls?: { front: string | null; back: string | null };
+  submission?: SubmissionMode;
 }) {
   const router = useRouter();
   const [f, setF] = useState<IdentityForm>(initial ? fromDetail(initial) : { ...EMPTY, ...prefill });
-  const [photoUrl, setPhotoUrl] = useState<string | null>(initial?.photo_url ?? null);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(initial?.photo_url ?? submission?.photoUrl ?? null);
   const [logoUrl, setLogoUrl] = useState<string | null>(initial?.logo_url ?? null);
-  const [frontUrl, setFrontUrl] = useState<string | null>(initial?.card_front_url ?? cardUrls?.front ?? null);
-  const [backUrl, setBackUrl] = useState<string | null>(initial?.card_back_url ?? cardUrls?.back ?? null);
+  const [brochure, setBrochure] = useState<Brochure | null>(initial?.brochure ?? submission?.brochure ?? null);
+  const frontUrl = initial?.card_front_url ?? cardUrls?.front ?? null;
+  const backUrl = initial?.card_back_url ?? cardUrls?.back ?? null;
   const clientCard = type === "visiting" && !COMMERCE_ENABLED;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -492,8 +666,10 @@ export function IdentityEditor({ type, initial, onSaved, prefill, extraction, ca
     toast.success("Company details filled in where empty");
   }
 
-  async function save(e: React.FormEvent) {
+  async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
+    const action = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
     setError(null);
     if (f.full_name.trim().length < 2) {
       setError("Full name is required (at least 2 characters).");
@@ -502,6 +678,11 @@ export function IdentityEditor({ type, initial, onSaved, prefill, extraction, ca
     setBusy(true);
     try {
       const body = toPayload(f, type);
+      if (submission) {
+        if (action === "approve" || action === "publish") await submission.onApprove(body, action === "publish");
+        else await submission.onSave(body);
+        return;
+      }
       const d = initial
         ? await api.put<IdentityDetail>(`/admin/identities/${initial.id}`, body)
         : await api.post<IdentityDetail>("/admin/identities", { type, ...body });
@@ -518,14 +699,9 @@ export function IdentityEditor({ type, initial, onSaved, prefill, extraction, ca
   return (
     <form onSubmit={save} className="space-y-5" noValidate>
       {clientCard ? (
-        <Section title="Client's visiting card" description="The original card images as uploaded (PNG). They are kept with the client record and are not shown publicly.">
-          <div className="grid gap-6 md:grid-cols-2">
-            <CardImageUpload side="front" assetId={f.card_front_asset_id} url={frontUrl}
-                             onChange={(a) => { set("card_front_asset_id")(a?.id ?? null); setFrontUrl(a?.url ?? null); }} />
-            <CardImageUpload side="back" assetId={f.card_back_asset_id} url={backUrl}
-                             onChange={(a) => { set("card_back_asset_id")(a?.id ?? null); setBackUrl(a?.url ?? null); }} />
-          </div>
-        </Section>
+        (f.card_front_asset_id && frontUrl) || (f.card_back_asset_id && backUrl) ? (
+          <EarlierCardImages front={f.card_front_asset_id ? frontUrl : null} back={f.card_back_asset_id ? backUrl : null} />
+        ) : null
       ) : (
         <Section title="Images" description="PNG files only. They are shown on a black background, as on the card.">
           <div className="grid gap-6 md:grid-cols-2">
@@ -570,9 +746,32 @@ export function IdentityEditor({ type, initial, onSaved, prefill, extraction, ca
       </Section>
 
       {clientCard && (
-        <Section title="Company logo (optional)" description="Shown on the public page when uploaded. PNG only.">
-          <PngUpload label="Company logo" kind="logo" assetId={f.logo_asset_id} url={logoUrl}
-                     onChange={(a) => { set("logo_asset_id")(a?.id ?? null); setLogoUrl(a?.url ?? null); }} />
+        <Section title="Profile photo (optional)" description="Upload a personal photograph to display on the client's digital profile when someone scans their QR code.">
+          <div className="space-y-5">
+            <ProfilePhotoUpload assetId={f.photo_asset_id} url={photoUrl}
+                                onChange={(a) => { set("photo_asset_id")(a?.id ?? null); setPhotoUrl(a?.url ?? null); }} />
+            {f.logo_asset_id && (
+              // A company logo saved before this section became the profile photo: kept unchanged (still shown on the
+              // public profile) and never treated as a personal photo. It can only be removed here, not replaced.
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/30 p-3 text-sm">
+                {logoUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={logoUrl} alt="Company logo saved earlier" className="h-12 w-20 rounded bg-[#0b0b0c] object-contain p-1" />
+                )}
+                <p className="min-w-48 flex-1 text-muted-foreground">
+                  This client has a company logo saved earlier. It is kept and still shown on the public profile.</p>
+                <Button type="button" size="sm" variant="ghost" onClick={() => { set("logo_asset_id")(null); setLogoUrl(null); }}>
+                  Remove company logo</Button>
+              </div>
+            )}
+          </div>
+        </Section>
+      )}
+
+      {clientCard && (
+        <Section title="Company brochure (optional)" description="Upload a company brochure to allow visitors to view or download information about the company and its services when they scan the client's QR code.">
+          <BrochureUpload info={f.brochure_asset_id ? brochure : null} identityId={initial?.id}
+                          onChange={(b) => { set("brochure_asset_id")(b?.asset_id ?? null); setBrochure(b); }} />
         </Section>
       )}
 
@@ -612,6 +811,14 @@ export function IdentityEditor({ type, initial, onSaved, prefill, extraction, ca
         </Section>
       )}
 
+      {clientCard && (
+        <Section title="Physical card design" description={initial?.published
+          ? "The design used for the printed card. A change is applied when you save and publish; the QR code and link stay the same."
+          : "The design used for the printed card. You can change it at any time; the QR code and link stay the same."}>
+          <CardDesignPicker value={f.card_design} onChange={set("card_design")} />
+        </Section>
+      )}
+
       <Section title="Services and products">
         <div className="space-y-6">
           <ListEditor title="Services" item="service" rows={f.services} onChange={set("services")} cols={[
@@ -634,9 +841,20 @@ export function IdentityEditor({ type, initial, onSaved, prefill, extraction, ca
 
       {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
       <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t bg-white/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
-        <Button type="submit" disabled={busy}>{busy ? "Saving…" : initial ? "Save changes" : clientCard ? "Save client" : "Save profile"}</Button>
-        <LinkButton href={KIND[type].list} variant="ghost">Cancel</LinkButton>
-        <p className="text-xs text-muted-foreground">Saved details go live when you publish{initial?.published ? " again" : ""}.</p>
+        {submission ? (
+          <>
+            <Button type="submit" variant="outline" value="save" disabled={busy}>Save review</Button>
+            <Button type="submit" variant="outline" value="approve" disabled={busy}>Approve and create client</Button>
+            <Button type="submit" value="publish" disabled={busy}>{busy ? "Working…" : "Approve and publish"}</Button>
+            <p className="text-xs text-muted-foreground">Approving creates one client record with its link and QR code.</p>
+          </>
+        ) : (
+          <>
+            <Button type="submit" disabled={busy}>{busy ? "Saving…" : initial ? "Save changes" : clientCard ? "Save client" : "Save profile"}</Button>
+            <LinkButton href={KIND[type].list} variant="ghost">Cancel</LinkButton>
+            <p className="text-xs text-muted-foreground">Saved details go live when you publish{initial?.published ? " again" : ""}.</p>
+          </>
+        )}
       </div>
     </form>
   );
@@ -661,6 +879,10 @@ export function IdentityManager({ id, created }: { id: string; created?: boolean
                   actions={<LinkButton href={k.list} variant="outline">{COMMERCE_ENABLED ? "Back to list" : "Back to clients"}</LinkButton>} />
       {created && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
         Saved in the database. The unique link and QR code are ready. Publish to make the details visible to people who scan it.</p>}
+
+      {d.submission && <p className="text-sm text-muted-foreground">Created from customer submission{" "}
+        <Link href={`/admin/submissions/${d.submission.id}`} className="font-medium text-foreground underline underline-offset-4">{d.submission.reference}</Link>,
+        received {date(d.submission.created_at, true)}.</p>}
 
       <Section title="Publishing and sharing">
         <div className="grid gap-5 lg:grid-cols-[1fr_auto]">

@@ -17,6 +17,12 @@ export class ApiError extends Error {
   }
 }
 
+/** True when this browser may hold a session: the readable sfx_csrf cookie is set at sign-in (with the refresh token's
+ * lifetime) and removed at sign-out. Without it there is nothing to ask the API about. */
+export function mayHaveSession(): boolean {
+  return csrf() !== "";
+}
+
 function csrf(): string {
   if (typeof document === "undefined") return "";
   const m = document.cookie.match(/(?:^|;\s*)sfx_csrf=([^;]+)/);

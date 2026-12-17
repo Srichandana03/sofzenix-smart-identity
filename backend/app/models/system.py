@@ -1,10 +1,10 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text, Uuid
+from sqlalchemy import Boolean, ForeignKey, Integer, LargeBinary, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, JSONType, UUIDPk, utcnow
+from app.models.base import Base, JSONType, UTCDateTime, UUIDPk, utcnow
 
 
 class Setting(Base):
@@ -12,7 +12,7 @@ class Setting(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[dict] = mapped_column(JSONType)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
 
 
 class Notification(UUIDPk, Base):
@@ -23,8 +23,8 @@ class Notification(UUIDPk, Base):
     message: Mapped[str] = mapped_column(Text)
     type: Mapped[str] = mapped_column(String(32))
     link: Mapped[str | None] = mapped_column(String(300))
-    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    read_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, index=True)
 
 
 class AuditLog(UUIDPk, Base):
@@ -35,7 +35,7 @@ class AuditLog(UUIDPk, Base):
     entity_type: Mapped[str] = mapped_column(String(40))
     entity_id: Mapped[str | None] = mapped_column(String(64))
     meta: Mapped[dict] = mapped_column("metadata", JSONType, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, index=True)
 
 
 class EmailOutbox(UUIDPk, Base):
@@ -46,11 +46,11 @@ class EmailOutbox(UUIDPk, Base):
     body: Mapped[str] = mapped_column(Text)
     sent: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class StoredFile(Base):
-    """File bytes for STORAGE_BACKEND=database: uploads live in PostgreSQL itself, so a host without a persistent disk
+    """File bytes for STORAGE_BACKEND=database: uploads live in the database itself, so a host without a persistent disk
     or object storage (e.g. a temporary demo on a free web service) keeps them across restarts and redeploys."""
 
     __tablename__ = "stored_files"
@@ -59,4 +59,4 @@ class StoredFile(Base):
     content: Mapped[bytes] = mapped_column(LargeBinary)
     content_type: Mapped[str] = mapped_column(String(100))
     size: Mapped[int] = mapped_column(Integer)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)

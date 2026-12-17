@@ -8,7 +8,8 @@ rnd() { python -c "import secrets; print(secrets.token_urlsafe($1))" 2>/dev/null
 umask 077
 cat > .env <<ENV
 # Local integration stack only (deploy/integration/compose.yml). Generated $(date -u +%Y-%m-%dT%H:%M:%SZ). Not for production.
-IT_POSTGRES_PASSWORD=$(rnd 24)
+IT_MYSQL_PASSWORD=$(rnd 24)
+IT_MYSQL_ROOT_PASSWORD=$(rnd 24)
 IT_SECRET_KEY=$(rnd 48)
 IT_ADMIN_PASSWORD=It!$(rnd 18)
 IT_S3_ACCESS_KEY=it$(rnd 12)

@@ -59,6 +59,8 @@ def create_admin(email: str, name: str, replace: bool = False) -> None:
     from app.core.config import get_settings
     with SessionLocal() as db:
         email = email.strip().lower()
+        u = db.scalar(select(User).where(User.email == email))
+        new_password = None if u else _password()  # checked before anything changes or is reported
         others = _other_admins(db, email)
         if others and not get_settings().commerce_enabled:
             if not replace:
@@ -70,12 +72,11 @@ def create_admin(email: str, name: str, replace: bool = False) -> None:
                 sessions.revoke_all(db, o.id, "admin_replaced_cli")
                 audit(db, None, "staff.admin_replaced_cli", "user", o.id, by=email)
                 print(f"{o.email}: administrator role removed, signed out.")
-        u = db.scalar(select(User).where(User.email == email))
         if u:
             sessions.ensure_role(db, u, RoleName.ADMIN)
             print(f"{email} already exists: administrator role ensured (password unchanged).")
         else:
-            u = User(email=email, name=name, password_hash=hash_password(_password()),
+            u = User(email=email, name=name, password_hash=hash_password(new_password),
                      email_verified_at=datetime.now(UTC))
             db.add(u)
             db.flush()

@@ -1,9 +1,6 @@
-import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 
-import { UploadVisitingCard } from "@/components/admin/upload-card";
-
-export const metadata: Metadata = { title: "Upload visiting card" };
-
+/** The retired "Upload Visiting Card" address: clients are now added with the manual form. */
 export default function Page() {
-  return <UploadVisitingCard />;
+  redirect("/admin/clients/new");
 }

@@ -3,7 +3,7 @@
 /**
  * The client's physical visiting card (final scope add-on): CR80 landscape, 85.60 x 53.98 mm, 300 DPI PNGs built by
  * the backend from the PUBLISHED details (GET /admin/identities/{id}/visiting-card). Front: gold name, designation and
- * company on black. Back: the client's own Sofzenix QR, centred. Preview, PNG downloads, both sides (ZIP of the two
+ * company in the chosen design. Back: the client's own Sofzenix QR, centred. Preview, PNG downloads, both sides (ZIP of the two
  * PNGs) and a print view that prints at the actual card size through the browser's own print dialog.
  */
 import { CreditCard, Download, Printer } from "lucide-react";
@@ -19,7 +19,8 @@ import { cn } from "@/lib/utils";
 export type CardSide = "front" | "back";
 type Sides = "both" | CardSide;
 type Check = {
-  sides: Record<CardSide, { width: number; height: number; dpi: number[] }>;
+  design: { code: string; name: string };
+  sides: Record<CardSide, { width: number; height: number; dpi: number[]; corner_colors: string[] }>;
   warnings: string[];
   qr: { status: string; expected: string; warning: string | null };
 };
@@ -83,7 +84,7 @@ export function VisitingCardSection({ id, slug, name, published, version }: {
 
   return (
     <Section title="Physical visiting card"
-             description="Black and gold card built from the published details: name, designation and company on the front, the client's own QR code on the back. CR80 size (85.60 × 53.98 mm), 300 DPI PNG.">
+             description="Built from the published details in the chosen card design: name, designation and company on the front, the client's own QR code on the back. CR80 size (85.60 × 53.98 mm), 300 DPI PNG.">
       {!published ? (
         <p className="text-sm text-muted-foreground">Publish the client first: the card uses the published details.</p>
       ) : (
@@ -115,7 +116,7 @@ export function VisitingCardSection({ id, slug, name, published, version }: {
                       : `The QR on the back did not decode to ${check.qr.expected}.`}
                   </li>
                   <li className="text-muted-foreground">
-                    {check.sides.front.width} × {check.sides.front.height} px per side at {check.sides.front.dpi[0]} DPI.
+                    Design: {check.design.name}. {check.sides.front.width} × {check.sides.front.height} px per side at {check.sides.front.dpi[0]} DPI.
                   </li>
                   {check.qr.warning && <li className="text-amber-700">{check.qr.warning}. Do not print final cards with this address.</li>}
                   {check.warnings.map((w) => <li key={w} className="text-amber-700">{w}</li>)}
@@ -141,6 +142,12 @@ export function VisitingCardPrint({ id }: { id: string }) {
   const ready = shown.every((s) => loaded[s]);
   const error = front.error || back.error;
   const print = useCallback(() => window.print(), []);
+  // The printer's overspill takes the card's own background colour, whatever the design.
+  const [ground, setGround] = useState("#0b0b0c");
+  useEffect(() => {
+    request<Check>(`/admin/identities/${id}/visiting-card/check`)
+      .then((c) => /^#[0-9a-f]{6}$/i.test(c.sides.front.corner_colors[0]) && setGround(c.sides.front.corner_colors[0])).catch(() => {});
+  }, [id]);
 
   useEffect(() => {
     // Opened from "Print Visiting Card": show the browser's print dialog once both sides are ready.
@@ -157,7 +164,7 @@ export function VisitingCardPrint({ id }: { id: string }) {
       <style>{`
         @page { size: 85.6mm 53.98mm; margin: 0; }
         @media print {
-          html, body { margin: 0 !important; padding: 0 !important; background: #0b0b0c !important; }
+          html, body { margin: 0 !important; padding: 0 !important; background: ${ground} !important; }
           .card-print-page { width: 85.6mm; height: 53.98mm; margin: 0; break-after: page; overflow: hidden; }
           .card-print-page:last-child { break-after: auto; }
           .card-print-page img { display: block; width: 85.6mm; height: 53.98mm; }

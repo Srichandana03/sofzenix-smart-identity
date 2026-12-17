@@ -5,6 +5,9 @@ from enum import StrEnum
 from sqlalchemy import JSON, DateTime, MetaData, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+import app.db.mysql  # noqa: F401  (MySQL type and table rules for models and migrations)
 
 NAMING = {
     "ix": "ix_%(column_0_label)s",
@@ -22,10 +25,20 @@ def utcnow() -> datetime:
 
 
 def aware(dt: datetime | None) -> datetime | None:
-    """SQLite returns naive datetimes; treat them as UTC."""
+    """MySQL and SQLite return naive datetimes; they are stored as UTC."""
     if dt is not None and dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt
+
+
+class UTCDateTime(TypeDecorator):
+    """Every stored time is read back as UTC *with* its time zone, on every database. Without it the API would send
+    times with no zone and browsers would show them as local time (5:30 hours early in India)."""
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        return aware(value)
 
 
 class Base(DeclarativeBase):
@@ -37,9 +50,9 @@ class UUIDPk:
 
 
 class Timestamps:
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )
 
 
@@ -95,6 +108,14 @@ class ReviewStatus(StrEnum):
     REJECTED = "rejected"
     SUSPENDED = "suspended"
     ARCHIVED = "archived"
+
+
+class SubmissionStatus(StrEnum):
+    NEW = "new"
+    UNDER_REVIEW = "under_review"
+    APPROVED = "approved"  # a client record exists (not public yet)
+    PUBLISHED = "published"  # that client is published
+    REJECTED = "rejected"
 
 
 class FieldRule(StrEnum):

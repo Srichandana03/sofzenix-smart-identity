@@ -21,9 +21,11 @@ case "$cmd" in
     default_run=1
     if [ "${APP_ENV:-development}" = "production" ]; then default_run=0; fi
     if [ "${RUN_MIGRATIONS:-$default_run}" = "1" ]; then "$0" migrate; fi
+    # Keep idle connections from the proxy in front (Next.js, Render, Caddy) open longer than the proxy does, so it
+    # never reuses one the server has just closed (uvicorn's 5 s default reset 1 in ~7,500 proxied requests under load).
     exec uvicorn app.main:app --host 0.0.0.0 --port 8000 \
       --workers "${WEB_CONCURRENCY:-2}" --proxy-headers --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-*}" \
-      --no-server-header
+      --timeout-keep-alive "${KEEP_ALIVE_SECONDS:-75}" --no-server-header
     ;;
   *)
     exec "$@"

@@ -1,68 +1,91 @@
 # Testing
 
+Latest results: [`TEST_AND_HANDOVER_REPORT.md`](TEST_AND_HANDOVER_REPORT.md).
+
 ## Backend (pytest)
+
 ```bash
 cd backend
-.venv/Scripts/python -m pytest -q                 # SQLite in-memory (default)
-.venv/Scripts/python -m ruff check .
-TEST_DATABASE_URL=postgresql+psycopg://user:pass@localhost:5432/sofzenix_test .venv/Scripts/python -m pytest -q
+.venv/bin/python -m pip install -r requirements-dev.txt -c constraints.txt
+.venv/bin/python -m pytest -q                 # SQLite in memory (default)
+.venv/bin/python -m ruff check .
+TEST_DATABASE_URL='mysql+pymysql://user:pass@127.0.0.1:3306/sofzenix_test?charset=utf8mb4' REQUIRE_TEST_DIALECT=mysql \
+  .venv/bin/python -m pytest -q
 ```
-`TEST_DATABASE_URL` points the suite at a disposable PostgreSQL database. Every test drops and recreates all
-tables there. On this Windows machine PostgreSQL runs in Docker and the suite runs in a container
-(`sh deploy/integration/it.sh test`), with `REQUIRE_TEST_DIALECT=postgresql` so it cannot fall back to SQLite; the
-pytest header prints the database in use. CI runs both the SQLite and the PostgreSQL variant.
+
+`TEST_DATABASE_URL` points the suite at a **disposable** MySQL 8.4 database. The tables are created there once and
+emptied before every test, so never point it at a real database. `REQUIRE_TEST_DIALECT=mysql` makes the run fail
+instead of falling back to SQLite. On a machine with little memory, run the suite in smaller groups of test files. The OCR tests run the real OCR engine on generated, fictional sample cards
+(`scripts/sample_cards.py`); nothing is mocked except where a test checks the manual-entry fallback.
+
+With Docker, `sh deploy/integration/it.sh up` starts a local production-like stack (MySQL 8.4, ClamAV, Mailpit SMTP,
+S3 stand-in, Caddy on `127.0.0.1:8088`). `sh deploy/integration/it.sh test` then runs:
+
+- the migration round trip (upgrade, downgrade, upgrade, drift check);
+- the full suite on MySQL;
+- the live-service tests in `tests/integration`.
+
+### Delivered features
 
 | File | Covers |
 |---|---|
-| `test_password_only_admin.py` | Final scope: email + password administrator sign-in without a code step (two-factor routes return 404), wrong password, rate limit, logout, CSRF, replacing the administrator revokes the old login, 12-character administrator passwords on every path (CLI, Settings, reset link), the seed step never adds a second administrator |
-| `test_auth.py` | Registration and validation, login errors, email verification, refresh rotation and replay detection, password reset, company registration, admin MFA, TOTP enrolment and replay, suspension, rate limits, security headers |
-| `test_profiles.py` | Required fields, unverified submit, unapproved content never public, resume sections CRUD/reorder, field privacy on page/vCard/resume PDF, private grants and revocation, share links, disabled profiles, QR resolver and scan logs, contact events, EXIF stripping, uploaded resume rules, contact form |
-| `test_tenancy.py` | Owner isolation, company-admin scope, employee field allow-list, invitations, unapproved company, departures, last admin, CSV/XLSX import, bulk QR export, operator restrictions, admin users pagination and filters |
-| `test_cards_pdf.py` | All 14 templates validate and their QR codes decode, CR80 bleed boxes, embedded fonts, sheet imposition, 300-DPI PNG, CMYK, text shrinking, low-res warnings, design flow and immutability, published-content-only printing, privacy change revokes approvals |
-| `test_orders.py` | Server quotes, tiers and GST, ignored client prices, foreign designs, mock payment, bad signatures, amount tampering, failed then retry, idempotent webhooks, no printing before payment, full production flow with reprint, snapshot immutability, cancellations and refunds, company bulk orders, simulated revenue, operator claim, backend-computed actions, delivery confirmation and replacement, tracking URL sanitising |
-| `test_extended.py` | Resume PDF audiences, resume upload, media delete guard, corporate credit, print batch, CSV reports, data export and deletion, admin notifications |
-| `test_signature.py` | Signature black & gold templates (geometry matched to the client reference photos, name font, centring, back layout, long-name overflow, text size/alignment), QR colour styles decoded from the generated PDF, contrast warnings, CR80 double-sided print PDF with bleed and embedded fonts, CMYK, the full profile → print PDF → scan → public page → vCard workflow, QR stability, export and QR-check endpoints, optional branding, LAN/test URL detection and production refusals, page theme and cover privacy, no invented vCard fields, demo seed |
-| `test_verification.py` | 31-endpoint authorization sweep, cross-company isolation, staff MFA through the real login (admin and operator), production config refusal, configurable bleed/safe applied to print files, **independent QR decoding** (zxing-cpp on the PNG, the 300-DPI print PNG and the pdfium-rasterised vector PDF) back to the right profile and stable after edits, private-data leakage through API, vCard, PDF and cache headers, public metadata endpoint, admin company list |
-| `test_payments_razorpay.py` | **Contract tests** of the real `RazorpayGateway` against a fake Razorpay HTTP API (paths, Basic auth, paise, receipt length, checkout and webhook HMAC schemes, error mapping, network errors -> 502; *not* Razorpay sandbox calls), and payment flows through the mock gateway: missed-callback recovery, scheduled reconciliation, checkout cancel (and cancel that must not lose a real payment), automatic refund of duplicate captures, `payment.authorized` capture, refund webhooks and polling sync, failed refund reverted, reconcile endpoint admin-only, dispatch email tracking details |
-| `test_qr_production.py` | QR token uniqueness and format, visiting vs resume destinations, deleted profile -> 404, disabled and suspended profiles never resolve, non-permanent host detection |
-| `test_security_hardening.py` | Security hardening, including a sweep over every registered route for its access checks |
-| `test_malware_scan.py` | clamd INSTREAM client against a fake clamd: whole stream sent, OK = clean, FOUND = infected, every other reply / no reply / connection refused fails closed; uploads answer 503 and store nothing |
-| `test_postgres.py` (PostgreSQL only; skipped on SQLite) | Real server >= 16; every model foreign key (with ON DELETE rule), index and unique constraint exists; hot lookups can use indexes; unique/FK/RESTRICT/CASCADE enforcement; transactional rollback; case-insensitive search; **concurrency**: duplicate sign-ups, checkout callback + retry + webhook racing for one payment, concurrent invoice numbering, concurrent QR scans |
-| `integration/` (only with `INTEGRATION=1`, i.e. the Docker stack's `tests` service) | Live local services: ClamAV (EICAR across photo/logo/gallery/cover/resume, clean files, scanner down), Mailpit SMTP (verification and reset mails delivered and followed, outage), SeaweedFS S3 (private bucket, presigned/expired/tampered URLs, authorization, deletion, invoice PDFs) |
+| `test_client_cards.py` | Card upload (PNG only, kept byte-for-byte), real OCR on sample cards (rotated, blurred, patterned background, QR on the back), field suggestions never invented, manual entry, saving and publishing |
+| `test_physical_cards.py` | Front/back PNG (1012 × 638 px, 300 DPI), both-sides ZIP, print view, QR on the back decoded independently, cards built only from published details |
+| `test_profile_photo.py` | Optional photo: formats by content, metadata removed, orientation, size limits, add/replace/remove, QR identity and cards unchanged, unpublished stays private, cleanup |
+| `test_company_brochure.py` | Optional brochure: PDF/PNG/JPEG kept byte-for-byte; unsafe, encrypted, damaged and wrong-type files refused; size limit; scoped links; replace/remove/unpublish close old public links; the four photo/brochure combinations; QR identity and cards unchanged; cross-client refusal; cleanup |
+| `test_memory_limits.py` | 17 MP card limit and message, manual-entry fallback for larger stored scans, shared processing lock |
+| `test_password_only_admin.py` | Email + password sign-in, wrong password, rate limit, logout, CSRF, single administrator, 12-character passwords on every path |
+| `test_revised_scope.py` | Delivered scope: switched-off features answer 404, dashboard figures, client management |
+| `test_branded_qr_domain.py`, `test_qr_production.py` | QR addresses from `PUBLIC_WEB_URL`, permanent tokens on domain change, production refusal of temporary addresses |
+| `test_company_branding.py` | Homepage logo and company QR (decoded) match the originals |
+| `test_security_hardening.py`, `test_verification.py` | Access checks on every route, security headers, private-data leakage, production configuration checks |
+| `test_malware_scan.py` | ClamAV client: clean, infected and failure cases (uploads refused if the scanner fails) |
+| `test_mysql.py` (MySQL only) | Server version, InnoDB/utf8mb4/case-sensitive collation on every table, column types (LONGBLOB, DATETIME(6), MEDIUMTEXT, JSON), foreign keys and delete rules, indexes, constraint enforcement, rollback, concurrency (duplicate sign-ups, payments, invoice numbers, QR scans), Unicode and Indian scripts, case-sensitive QR tokens and links, 20 MB files, microsecond timestamps, refusal of the root account |
+| `test_postgres.py` (PostgreSQL only; retained) | The same server checks for the earlier PostgreSQL database |
+
+The other test files cover retained, switched-off code and run with those features enabled in the test settings.
 
 ## Frontend
+
 ```bash
 cd frontend
-npm run lint && npx tsc --noEmit && npm run build
+npm ci
+npm run lint && npm run typecheck && npm run build
 ```
 
 ## End-to-end (Playwright)
-Prerequisites:
-- a backend on :8000 with demo data, for example:
-  ```bash
-  cd backend
-  DATABASE_URL=sqlite:///./e2e.db alembic upgrade head
-  DATABASE_URL=sqlite:///./e2e.db python -m app.seed --demo
-  DATABASE_URL=sqlite:///./e2e.db STORAGE_DIR=./e2e-storage python -m uvicorn app.main:app --port 8000
-  ```
-- a frontend on `E2E_BASE_URL` (default http://localhost:3000).
 
-Then run `npm run e2e` (or `npx playwright test --project=desktop`).
+The tests need a running backend and frontend, and an administrator `admin@sofzenix.local`:
 
-Against the Docker stack instead (PostgreSQL, S3, ClamAV, SMTP): `sh deploy/integration/it.sh e2e`. Mailed links are
-then read from the Mailpit inbox (`E2E_MAILPIT_URL`) rather than the SQLite outbox.
+```bash
+cd backend
+export DATABASE_URL=sqlite:///./e2e.db STORAGE_BACKEND=database
+.venv/bin/python -m alembic upgrade head && .venv/bin/python -m app.seed
+ADMIN_PASSWORD='<12+ characters>' .venv/bin/python -m app.admin_cli create-admin --email admin@sofzenix.local --name "E2E Admin"
+.venv/bin/python -m uvicorn app.main:app --port 8000
 
-- **Sign-in.** The final scope (default) signs the administrator in with email and password only
-  (`e2e/revised.spec.ts` checks there is no code step). The retained commercial suites (`E2E_COMMERCE=1`) still use
-  two-factor staff sign-in; the helpers compute RFC 6238 codes from the dev-only demo secret.
-- Specs create uniquely named users and companies, so they can be re-run against the same database.
-- They never mutate seed records that other specs rely on.
+cd frontend
+npm run build && npm start                 # http://localhost:3000
+npx playwright install chromium            # once
+E2E_ADMIN_PASSWORD='<same password>' E2E_PYTHON=../backend/.venv/bin/python npm run e2e
+```
 
-The final-scope browser tests are in `frontend/e2e/revised.spec.ts`.
+`e2e/revised.spec.ts` covers:
 
-## What is not covered by automated tests
-- Real Razorpay (Test Mode or live): mock gateway and contract tests only (no keys provided).
-- Production SMTP/S3 provider accounts: only local stand-ins (Mailpit, SeaweedFS) are tested.
-- Physical card printing and scanning.
-- Performance and availability targets.
-- A formal WCAG audit.
+- upload → OCR → review → save → publish;
+- QR download and independent decoding;
+- the public profile on desktop and a phone-sized screen;
+- photo and brochure add/replace/remove in all four combinations;
+- brochure view and download;
+- physical card downloads (front, back, ZIP) and print;
+- sign-in without a code step, logout, protected pages;
+- switched-off features answering "not found".
+
+Screenshots are written to `docs/screenshots/`. Set `E2E_BASE_URL` for a different address.
+
+## Not covered by automated tests
+
+- A physical PVC test print and scans with real phones ([`../PHYSICAL_PVC_TESTING_CHECKLIST.md`](../PHYSICAL_PVC_TESTING_CHECKLIST.md)).
+- Your production SMTP provider: only a local stand-in (Mailpit) is tested.
+- Your production server and domain (HTTPS certificates, DNS).
+- A formal accessibility (WCAG) audit, and load testing beyond the measurements in the report.

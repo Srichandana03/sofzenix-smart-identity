@@ -16,7 +16,8 @@ Spec element types
   brand    {t, x, y, align?, color?, size?}   -- "Powered by Sofzenix" (mandatory in every spec; may be hidden only
                                                  when the platform setting branding.allow_hide permits it)
   stack    {t, cy, x, align?, ax?, max_w, items:[{bind, size, font?, color?, gap?, label?, min?} |
-            {image: "logo", w, h, gap?}]}     -- items that have data are centred vertically around cy
+            {image: "logo", w, h, gap?} | {rule: true, w, h, color, gap?}]}
+            -- items that have data are centred vertically around cy; a rule is drawn only when text follows it
 Text elements and stack items with `bind` are multiplied by the text_scale setting. Elements with
 `ax: {left: x, center: x, right: x}` follow the text_align setting.
 Colour tokens: $bg $primary $accent $accent_ink (accent at >=4.5:1 on $bg) $text $muted $on_primary $on_accent $on_bg
@@ -435,6 +436,9 @@ def _render_stack(el: dict, ctx: Ctx, side: Side) -> None:
             if img and ctx.settings.get(f"show_{it['image']}", True):
                 rows.append(("image", it, it["h"], img))
             continue
+        if it.get("rule"):
+            rows.append(("rule", it, it["h"], None))
+            continue
         val = _value(it, ctx)
         if val.strip():
             size = it["size"] * scale
@@ -442,6 +446,8 @@ def _render_stack(el: dict, ctx: Ctx, side: Side) -> None:
             font = side.font(it.get("font", "regular"), fam)
             h = cap_height(font, size) if cap else size * PT_TO_MM * (ASCENT + DESCENT)
             rows.append(("text", {**it, "size": size, "_family": fam, "_font": font}, h, val))
+    while rows and rows[-1][0] == "rule":
+        rows.pop()
     if not rows:
         return
     total = sum(h for _, _, h, _ in rows) + sum(r[1].get("gap", 0) for r in rows[1:])
@@ -449,7 +455,11 @@ def _render_stack(el: dict, ctx: Ctx, side: Side) -> None:
     for i, (kind, it, h, payload) in enumerate(rows):
         if i:
             y += it.get("gap", 0)
-        if kind == "image":
+        if kind == "rule":
+            rx = x - it["w"] / 2 if align == "center" else x - it["w"] if align == "right" else x
+            side.elements.append({"type": "rect", "x": round(rx, 3), "y": round(y, 3), "w": it["w"], "h": it["h"],
+                                  "fill": ctx.color(it["color"]), "r": 0})
+        elif kind == "image":
             ix = x - it["w"] / 2 if align == "center" else x - it["w"] if align == "right" else x
             _render_side({"elements": [{"t": "image", "bind": it["image"], "x": round(ix, 3), "y": round(y, 3),
                                         "w": it["w"], "h": it["h"], "fit": "contain"}]}, ctx, side)

@@ -1,10 +1,10 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, JSONType, QRStatus, ReviewStatus, Timestamps, UUIDPk, utcnow
+from app.models.base import Base, JSONType, QRStatus, ReviewStatus, Timestamps, UTCDateTime, UUIDPk, utcnow
 
 
 class QRCode(UUIDPk, Timestamps, Base):
@@ -17,7 +17,7 @@ class QRCode(UUIDPk, Timestamps, Base):
     url: Mapped[str] = mapped_column(String(300))
     label: Mapped[str] = mapped_column(String(80), default="Default")
     status: Mapped[str] = mapped_column(String(16), default=QRStatus.ACTIVE)
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("qr_codes.id", ondelete="SET NULL"))
     svg_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("media_assets.id", ondelete="SET NULL"))
     png_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("media_assets.id", ondelete="SET NULL"))
@@ -28,7 +28,7 @@ class QRScanLog(UUIDPk, Base):
     __table_args__ = (Index("ix_qr_scan_logs_qr_time", "qr_id", "scanned_at"),)
 
     qr_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("qr_codes.id", ondelete="CASCADE"))
-    scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    scanned_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     device: Mapped[str | None] = mapped_column(String(32))  # mobile|tablet|desktop
     browser: Mapped[str | None] = mapped_column(String(32))
     session_hash: Mapped[str | None] = mapped_column(String(64))
@@ -65,7 +65,7 @@ class TemplateVersion(UUIDPk, Base):
     version: Mapped[int] = mapped_column(Integer)
     spec: Mapped[dict] = mapped_column(JSONType)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class CardDesign(UUIDPk, Timestamps, Base):
@@ -80,8 +80,8 @@ class CardDesign(UUIDPk, Timestamps, Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(20), default=ReviewStatus.DRAFT, index=True)
     review_remarks: Mapped[str | None] = mapped_column(Text)
-    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     approved_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
     # Frozen at approval: exactly what will be printed (built from the published profile version).
     approved_layout: Mapped[dict | None] = mapped_column(JSONType)

@@ -26,7 +26,7 @@ password manager.
 
 ## Create the administrator on the production server (first time)
 
-Do this once after the first start (`docs/HOSTINGER_DEPLOYMENT.md` section 3). The command asks for the password twice
+Do this once after the first start (`docs/PRODUCTION_DEPLOYMENT.md`, section 6). The command asks for the password twice
 and does not show it while you type, so it does not end up in the shell history:
 
 ```bash

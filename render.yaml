@@ -1,0 +1,94 @@
+# Render Blueprint: Sofzenix Smart Digital Identity Platform in PRODUCTION (MySQL 8.4).
+#
+#   * Two Docker web services: the FastAPI backend and the Next.js frontend. Nothing is created or paid for until someone
+#     with a Render account applies this Blueprint and approves the plans it shows.
+#   * Render has no managed MySQL. The database is an EXTERNAL MySQL 8.4 server (see docs/RENDER_DEPLOYMENT.md):
+#     DATABASE_URL must use a restricted application user (never root) and TLS
+#     (?ssl_ca=/etc/ssl/certs/ca-certificates.crt). This Blueprint creates no database.
+#   * Uploaded photos and brochures are stored in MySQL (STORAGE_BACKEND=database): no disk or object storage needed,
+#     and the database backups hold every file.
+#   * QR codes encode PUBLIC_WEB_URL/q/<token>. Use the permanent custom domain (e.g. https://cards.sofzenix.com), set
+#     BEFORE the first card is printed; *.onrender.com addresses are refused by the production checks for printing.
+#   * Memory: each service was measured under a 512 MB limit (docs/RENDER_DEPLOYMENT.md, "Memory").
+#   * Plan: "free" services sleep after 15 minutes without traffic and take about a minute to wake, so the first QR scan
+#     after a quiet period is slow. "starter" (paid, same 512 MB) stays awake. Choosing a paid plan is the owner's decision.
+services:
+  - type: web
+    name: sofzenix-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: PORT
+        value: "8000"
+      - key: WEB_CONCURRENCY
+        value: "1"            # one worker per 512 MB instance
+      - key: RUN_MIGRATIONS
+        value: "1"            # alembic upgrade head + base data (roles, card templates) at every start; idempotent
+      - key: DATABASE_URL     # mysql+pymysql://APP_USER:PASSWORD@HOST:PORT/sofzenix?charset=utf8mb4&ssl_ca=/etc/ssl/certs/ca-certificates.crt
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "5"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: PUBLIC_WEB_URL   # the permanent public origin of the website, e.g. https://cards.sofzenix.com
+        sync: false
+      - key: CORS_ORIGINS     # the same origin as PUBLIC_WEB_URL
+        sync: false
+      - key: STORAGE_BACKEND
+        value: database
+      - key: MALWARE_SCANNER
+        value: none           # only the signed-in administrator uploads; files are validated by content (see the guide)
+      - key: COMMERCE_ENABLED
+        value: "false"
+      - key: PUBLIC_SIGNUP_ENABLED
+        value: "false"
+      - key: CARD_UPLOAD_ENABLED
+        value: "false"
+      - key: LOG_FORMAT
+        value: json
+      - key: EMAIL_BACKEND
+        value: smtp           # password-reset links and contact messages
+      - key: EMAIL_FROM       # e.g. Sofzenix <no-reply@sofzenix.com>
+        sync: false
+      - key: SUPPORT_EMAIL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      # No SEED_ADMIN_* here: the administrator is created once with `python -m app.admin_cli create-admin`
+      # (docs/RENDER_DEPLOYMENT.md, step 5). There is no default administrator or password.
+
+  - type: web
+    name: sofzenix-web
+    runtime: docker
+    rootDir: frontend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /
+    envVars:
+      - key: PORT
+        value: "3000"
+      - key: BACKEND_URL      # the API service's https address, e.g. https://sofzenix-api.onrender.com (build and run time)
+        sync: false
+      - key: SITE_URL         # the permanent public origin (= the API's PUBLIC_WEB_URL)
+        sync: false
+      - key: NEXT_PUBLIC_COMMERCE_ENABLED
+        value: "false"
+      - key: NEXT_PUBLIC_PUBLIC_SIGNUP_ENABLED
+        value: "false"

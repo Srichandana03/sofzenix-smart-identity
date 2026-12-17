@@ -12,38 +12,41 @@ jobs:
       run:
         working-directory: backend
     services:
-      postgres:
-        image: postgres:16-alpine
+      mysql:
+        image: mysql:8.4
         env:
-          POSTGRES_USER: sofzenix
-          POSTGRES_PASSWORD: sofzenix
-          POSTGRES_DB: sofzenix
-        ports: ["5432:5432"]
+          MYSQL_ROOT_PASSWORD: ci-only-root
+          MYSQL_DATABASE: sofzenix
+          MYSQL_USER: sofzenix_app
+          MYSQL_PASSWORD: ci-only-app
+        ports: ["3306:3306"]
         options: >-
-          --health-cmd "pg_isready -U sofzenix" --health-interval 5s --health-retries 10
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u sofzenix_app -pci-only-app --silent"
+          --health-interval 5s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements-dev.txt
+      - run: pip install -r requirements-dev.txt -c constraints.txt
       - name: Lint
         run: ruff check .
       - name: Unit/integration tests (SQLite)
         run: pytest -q
-      - name: Migrations on PostgreSQL (upgrade, downgrade, upgrade, drift check)
+      - name: Migrations on MySQL 8.4 (upgrade, downgrade, upgrade, drift check)
         env:
-          DATABASE_URL: postgresql+psycopg://sofzenix:sofzenix@localhost:5432/sofzenix
+          DATABASE_URL: mysql+pymysql://sofzenix_app:ci-only-app@127.0.0.1:3306/sofzenix?charset=utf8mb4
         run: |
           alembic upgrade head
           alembic downgrade base
           alembic upgrade head
           alembic check
           python -m app.seed --demo
-      - name: Unit/integration tests (PostgreSQL, after the migration check; drops all tables)
+      - name: Unit/integration tests (MySQL 8.4, after the migration check; replaces all tables)
         env:
-          TEST_DATABASE_URL: postgresql+psycopg://sofzenix:sofzenix@localhost:5432/sofzenix
+          TEST_DATABASE_URL: mysql+pymysql://sofzenix_app:ci-only-app@127.0.0.1:3306/sofzenix?charset=utf8mb4
+          REQUIRE_TEST_DIALECT: mysql
         run: pytest -q
 
   frontend:
@@ -60,7 +63,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npx tsc --noEmit
+      - run: npm run typecheck
       - run: npm run build
 
   security:
@@ -135,14 +138,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Start backend (SQLite, dev adapters, staff MFA on)
+      - name: Start backend (SQLite, database file storage, test administrator)
         working-directory: backend
         env:
           DATABASE_URL: sqlite:///./e2e.db
-          STORAGE_DIR: ./e2e-storage
+          STORAGE_BACKEND: database
+          ADMIN_PASSWORD: ci-only-E2E-admin-2026
         run: |
-          pip install -r requirements.txt
-          alembic upgrade head && python -m app.seed --demo
+          pip install -r requirements.txt -c constraints.txt
+          alembic upgrade head && python -m app.seed
+          python -m app.admin_cli create-admin --email admin@sofzenix.local --name "E2E Admin"
           nohup uvicorn app.main:app --port 8000 > ../backend.log 2>&1 &
       - name: Build and start frontend
         working-directory: frontend
@@ -155,6 +160,6 @@ jobs:
         working-directory: frontend
         run: |
           npx playwright install --with-deps chromium
-          npm run e2e
+          E2E_ADMIN_PASSWORD=ci-only-E2E-admin-2026 E2E_PYTHON=python npm run e2e
       - if: failure()
         run: tail -n 200 backend.log frontend.log

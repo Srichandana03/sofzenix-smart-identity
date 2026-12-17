@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  Award, Briefcase, Clock, Download, ExternalLink, FileText, Globe, GraduationCap, Languages, Lock, Mail, MapPin,
+  Award, Briefcase, Clock, Download, ExternalLink, Eye, FileText, Globe, GraduationCap, Languages, Lock, Mail, MapPin,
   MessageCircle, Phone, Share2, UserPlus, Wrench,
 } from "lucide-react";
 import Link from "next/link";
@@ -16,8 +16,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { API, api, ApiError, errorMessage } from "@/lib/api";
 import { PUBLIC_SIGNUP_ENABLED } from "@/lib/features";
-import { humanize, initials } from "@/lib/format";
-import type { ProfileContent, ProfileTheme, PublicProfile, SectionRow } from "@/lib/types";
+import { brochureType, fileSize, humanize, initials } from "@/lib/format";
+import type { Brochure, ProfileContent, ProfileTheme, PublicProfile, SectionRow } from "@/lib/types";
 import { ButtonLink, ButtonA } from "@/components/public/button-link";
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
@@ -185,6 +185,39 @@ function Section({ title, icon: Icon, children }: { title: string; icon: typeof 
   );
 }
 
+/** Optional company brochure, shown only when the published profile has one. Viewing uses the browser's own PDF/image
+ * viewer in a new tab (all pages, native zoom); downloading gives the original file. Browsers without an inline PDF
+ * viewer simply download it from either button. */
+function BrochureSection({ brochure, slug, signature }: { brochure: Brochure; slug: string; signature: boolean }) {
+  return (
+    <section data-testid="brochure-section" aria-labelledby="h-brochure"
+             className="rounded-2xl border border-border bg-card p-5 text-card-foreground sm:p-6">
+      <div className="flex items-start gap-4">
+        <div className="grid size-12 shrink-0 place-items-center rounded-xl border border-gold/60 bg-[#0b0b0c]">
+          <FileText className="size-6 text-gold" aria-hidden />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h2 id="h-brochure" className="text-base font-semibold">Company Brochure</h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">Explore our company, products and services.</p>
+          <p className="mt-1 truncate text-xs text-muted-foreground" title={brochure.name}>
+            {brochure.name} · {brochureType(brochure.mime)} · {fileSize(brochure.bytes)}</p>
+        </div>
+      </div>
+      <div className="mt-4 grid gap-2 sm:grid-cols-2">
+        <ButtonA href={brochure.view_url} target="_blank" rel="noopener noreferrer"
+                 className={signature ? "bg-gold text-[#0b0b0c] hover:bg-gold/90" : undefined}
+                 onClick={() => track(slug, "brochure:view")}>
+          <Eye aria-hidden /> View Brochure<span className="sr-only"> (opens in a new tab)</span>
+        </ButtonA>
+        <ButtonA variant="outline" href={brochure.download_url} download={brochure.name}
+                 onClick={() => track(slug, "brochure:download")}>
+          <Download aria-hidden /> Download Brochure
+        </ButtonA>
+      </div>
+    </section>
+  );
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** "2022-01" -> "Jan 2022", "2021" stays "2021"; anything else is shown as entered. */
@@ -224,6 +257,11 @@ function Profile({ profile, share, embedded }: { profile: PublicProfile; share: 
   const shareQs = share ? `?share=${encodeURIComponent(share)}` : "";
   const [copied, setCopied] = useState(false);
   const signature = c.theme === "signature";
+  // A photo that fails to load (expired link, removed file) is hidden instead of showing a broken image.
+  const [photoFailed, setPhotoFailed] = useState(false);
+  const photo = photoFailed ? null : profile.photo_url;
+  // Signature (client) profiles show the personal photo only when one is published: no placeholder, no empty frame.
+  const avatar = !signature || !!photo;
   // Directions: the owner's own Maps link, else a Maps search for the address they published (never invented).
   const directions = link(v?.maps_url) ?? (v?.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v.address)}` : null);
 
@@ -396,22 +434,26 @@ function Profile({ profile, share, embedded }: { profile: PublicProfile; share: 
             <div aria-hidden className={`absolute inset-x-0 bottom-0 ${signature ? "h-px bg-gold/70" : "h-1 bg-gold"}`} />
           </div>
           <div className={`px-5 pb-6 sm:px-8 ${signature ? "text-center" : ""}`}>
-            <div className={`relative z-10 -mt-11 flex items-end gap-4 ${signature ? "justify-center" : ""}`}>
-              {profile.photo_url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={profile.photo_url} alt={`Photo of ${c.display_name}`}
-                     className={`size-22 rounded-full object-cover sm:size-24 ${signature ? "border-2 border-gold ring-4 ring-card" : "border-4 border-white"}`} />
-              ) : (
-                <span aria-hidden className={`grid size-22 place-items-center rounded-full text-2xl font-semibold sm:size-24 ${signature ? "border-2 border-gold bg-[#0b0b0c] text-gold ring-4 ring-card" : "border-4 border-white bg-gold text-[#111827]"}`}>
-                  {initials(c.display_name)}
-                </span>
-              )}
-              {profile.logo_url && !signature && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={profile.logo_url} alt={org ? `${org} logo` : "Logo"} className="ml-auto h-10 max-w-32 object-contain" />
-              )}
-            </div>
-            <h1 className={`mt-4 font-[family-name:var(--font-poppins)] font-semibold tracking-tight ${signature ? "text-3xl text-gold sm:text-4xl" : "text-2xl"}`}>
+            {avatar && (
+              <div className={`relative z-10 flex items-end gap-4 ${signature ? "-mt-14 justify-center sm:-mt-18" : "-mt-11"}`}>
+                {photo ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={photo} alt={`Photo of ${c.display_name}`} onError={() => setPhotoFailed(true)}
+                       data-testid="profile-photo"
+                       className={signature ? "size-28 rounded-full border-2 border-gold bg-[#0b0b0c] object-cover ring-4 ring-card sm:size-36"
+                         : "size-22 rounded-full border-4 border-white object-cover sm:size-24"} />
+                ) : (
+                  <span aria-hidden className="grid size-22 place-items-center rounded-full border-4 border-white bg-gold text-2xl font-semibold text-[#111827] sm:size-24">
+                    {initials(c.display_name)}
+                  </span>
+                )}
+                {profile.logo_url && !signature && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={profile.logo_url} alt={org ? `${org} logo` : "Logo"} className="ml-auto h-10 max-w-32 object-contain" />
+                )}
+              </div>
+            )}
+            <h1 className={`${avatar ? "mt-4" : "mt-6"} font-[family-name:var(--font-poppins)] font-semibold tracking-tight ${signature ? "text-3xl text-gold sm:text-4xl" : "text-2xl"}`}>
               {c.display_name}
             </h1>
             {c.title && <p className={signature ? "mt-1 text-base text-foreground" : "text-muted-foreground"}>{c.title}{!signature && org ? ` · ${org}` : ""}</p>}
@@ -529,6 +571,7 @@ function Profile({ profile, share, embedded }: { profile: PublicProfile; share: 
             <aside className="space-y-5" aria-label="Skills and details">{resumeSide}{social}</aside>
           </div>
         ) : social}
+        {profile.brochure && <BrochureSection brochure={profile.brochure} slug={slug} signature={signature} />}
       </div>
     </Shell>
   );

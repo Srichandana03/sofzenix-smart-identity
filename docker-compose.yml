@@ -1,26 +1,29 @@
-# Local full stack: PostgreSQL + FastAPI + Next.js. Development adapters (mock payments, console email,
-# local storage) are active; the backend refuses to start with them when APP_ENV=production.
+# Local full stack: MySQL 8.4 + FastAPI + Next.js. Development adapters (console email, local storage) are active;
+# the backend refuses to start with them when APP_ENV=production. Local passwords only (never use them on a server).
 services:
   db:
-    image: postgres:16-alpine
+    image: mysql:8.4
     environment:
-      POSTGRES_USER: sofzenix
-      POSTGRES_PASSWORD: sofzenix
-      POSTGRES_DB: sofzenix
+      MYSQL_ROOT_PASSWORD: local-root-only
+      MYSQL_DATABASE: sofzenix
+      MYSQL_USER: sofzenix_app
+      MYSQL_PASSWORD: local-app-only
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_bin", "--max-allowed-packet=64M"]
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - mysqldata:/var/lib/mysql
     ports:
-      - "127.0.0.1:5432:5432"   # loopback only; never publish the database on a LAN/public interface
+      - "127.0.0.1:3306:3306"   # loopback only; never publish the database on a LAN/public interface
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sofzenix"]
+      test: ["CMD-SHELL", "MYSQL_PWD=local-app-only mysqladmin ping -h 127.0.0.1 -u sofzenix_app --silent"]
       interval: 5s
-      retries: 10
+      start_period: 120s
+      retries: 30
 
   backend:
     build: ./backend
     environment:
       APP_ENV: development
-      DATABASE_URL: postgresql+psycopg://sofzenix:sofzenix@db:5432/sofzenix
+      DATABASE_URL: mysql+pymysql://sofzenix_app:local-app-only@db:3306/sofzenix?charset=utf8mb4
       SECRET_KEY: ${SECRET_KEY:-dev-only-docker-secret-change-me-0123456789abcdef}
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
       CORS_ORIGINS: http://localhost:3000
@@ -32,9 +35,10 @@ services:
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
       EMAIL_BACKEND: console
-      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@sofzenix.local}
-      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-ChangeMe!Admin123}
-      SEED_DEMO: ${SEED_DEMO:-1}
+      # No default administrator: docker compose exec backend python -m app.admin_cli create-admin --email ... --name ...
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_DEMO: ${SEED_DEMO:-0}
     volumes:
       - storage:/data/storage
     ports:
@@ -59,5 +63,5 @@ services:
         condition: service_healthy
 
 volumes:
-  pgdata:
+  mysqldata:
   storage:

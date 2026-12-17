@@ -23,13 +23,16 @@ from app.api.routes import (
     profiles,
     public,
     sharing,
+    submissions,
 )
+from app.core.concurrency import ConcurrencyLimit
 from app.core.config import get_settings
 from app.core.deps import Principal, get_principal, require_commerce
 from app.core.logging_config import configure_logging
 from app.db.session import SessionLocal, get_db
 from app.models import CardTemplate, Profile, TemplateVersion
 from app.services import templates as tpl
+from app.services.client_designs import CLIENT_DESIGNS
 from app.services.template_specs import SPECS
 
 configure_logging(get_settings().log_format)
@@ -39,7 +42,7 @@ CSRF_EXEMPT = ("/payments/webhook",)
 
 def sync_templates(db: Session) -> None:
     """Upsert the built-in templates. A changed spec becomes a new immutable TemplateVersion."""
-    for code, meta in SPECS.items():
+    for code, meta in {**SPECS, **CLIENT_DESIGNS}.items():
         t = db.scalar(select(CardTemplate).where(CardTemplate.code == code))
         if not t:
             t = CardTemplate(code=code, name=meta["name"], description=meta["description"], type=meta["type"],
@@ -109,6 +112,9 @@ def create_app() -> FastAPI:
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    # Outermost: no more API requests in progress than database connections (see app/core/concurrency.py).
+    app.add_middleware(ConcurrencyLimit, limit=s.request_limit, exempt=(f"{s.api_prefix}/health",))
+
     @app.exception_handler(ValidationError)
     async def validation(request: Request, exc: ValidationError):  # bodies validated inside handlers
         errors = [{k: v for k, v in e.items() if k in ("loc", "msg", "type")} for e in exc.errors()]
@@ -121,7 +127,7 @@ def create_app() -> FastAPI:
 
     api = APIRouter(prefix=s.api_prefix)
     for r in (auth.router, assets.router, profiles.router, sharing.router, public.router, designs.router,
-              identities.router, admin.router, notifications.router):
+              identities.router, submissions.public_router, submissions.router, admin.router, notifications.router):
         api.include_router(r)
     # Commercial scope (orders, payments, invoices, refunds, shipping, printing operators, company self-service).
     # Off unless COMMERCE_ENABLED=true: every route answers 404, checked per request.

@@ -1,8 +1,10 @@
 -r requirements.txt
+-r requirements-ocr.txt  # tests of the retired card upload/OCR code (not installed in production)
 pytest>=8
 pypdf>=4
 pypdfium2>=4
 zxing-cpp>=2.2
+numpy>=2  # scripts/card_artwork.py, scripts/company_branding.py (website artwork tools)
 ruff>=0.6
 pip-audit>=2.7  # dependency CVE audit (docs/SECURITY_REVIEW.md)
 bandit>=1.7  # static security lint

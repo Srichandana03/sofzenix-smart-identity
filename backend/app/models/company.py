@@ -1,10 +1,10 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import Date, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, CompanyStatus, JSONType, MemberRole, MemberStatus, Timestamps, UUIDPk
+from app.models.base import Base, CompanyStatus, JSONType, MemberRole, MemberStatus, Timestamps, UTCDateTime, UUIDPk
 from app.models.identity import User
 
 DEFAULT_EMPLOYEE_EDITABLE = ["photo_asset_id", "phone", "whatsapp", "about", "social_links"]
@@ -34,7 +34,7 @@ class Company(UUIDPk, Timestamps, Base):
     employee_editable_fields: Mapped[list] = mapped_column(JSONType, default=lambda: list(DEFAULT_EMPLOYEE_EDITABLE))
     status: Mapped[str] = mapped_column(String(16), default=CompanyStatus.PENDING, index=True)
     verification_notes: Mapped[str | None] = mapped_column(Text)
-    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class Department(UUIDPk, Timestamps, Base):
@@ -57,7 +57,7 @@ class CompanyMember(UUIDPk, Timestamps, Base):
     role: Mapped[str] = mapped_column(String(16), default=MemberRole.MEMBER)
     status: Mapped[str] = mapped_column(String(16), default=MemberStatus.ACTIVE, index=True)
     joined_at: Mapped[date | None] = mapped_column(Date)
-    departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    departed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
     company: Mapped[Company] = relationship(lazy="joined")
     user: Mapped[User] = relationship(lazy="joined")
@@ -78,10 +78,10 @@ class CompanyInvitation(UUIDPk, Timestamps, Base):
     phone: Mapped[str | None] = mapped_column(String(32))
     profile_type: Mapped[str | None] = mapped_column(String(16))  # create a company-issued profile on accept
     joined_at: Mapped[date | None] = mapped_column(Date)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
     status: Mapped[str] = mapped_column(String(16), default="pending")  # pending|accepted|revoked|expired
     invited_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
-    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class BulkImportJob(UUIDPk, Timestamps, Base):

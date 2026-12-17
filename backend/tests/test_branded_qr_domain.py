@@ -122,7 +122,7 @@ def test_production_rejects_local_private_and_non_https_addresses(url, why):
 
 
 def test_documented_hostinger_configuration_passes_the_production_checks():
-    """docs/HOSTINGER_DEPLOYMENT.md: one VPS, card images in PostgreSQL, SMTP mailbox, ClamAV from the compose file."""
+    """docs/PRODUCTION_DEPLOYMENT.md: one VPS, card images in PostgreSQL, SMTP mailbox, ClamAV from the compose file."""
     s = Settings(_env_file=None, app_env="production", secret_key="k" * 64, cookie_secure=True,
                  public_web_url="https://verify.sofzenix.com", cors_origins="https://verify.sofzenix.com",
                  database_url="postgresql+psycopg://u:p@db:5432/sofzenix", storage_backend="database",

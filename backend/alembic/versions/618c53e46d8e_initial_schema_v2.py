@@ -914,8 +914,72 @@ def upgrade() -> None:
     # ### end Alembic commands ###
 
 
+# Tables of this revision in reverse creation order (MySQL downgrade below).
+_TABLES = (
+        'print_jobs',
+        'order_items',
+        'refunds',
+        'qr_scan_logs',
+        'profile_reviews',
+        'card_designs',
+        'work_experience',
+        'visiting_card_details',
+        'social_links',
+        'skills',
+        'shipments',
+        'resume_details',
+        'qr_codes',
+        'projects',
+        'profile_versions',
+        'profile_privacy',
+        'profile_events',
+        'profile_access_requests',
+        'profile_access_grants',
+        'payments',
+        'order_status_history',
+        'languages',
+        'invoices',
+        'gallery_items',
+        'education',
+        'company_members',
+        'company_invitations',
+        'certifications',
+        'business_services',
+        'achievements',
+        'template_versions',
+        'profiles',
+        'orders',
+        'departments',
+        'bulk_import_jobs',
+        'verification_tokens',
+        'user_roles',
+        'notifications',
+        'media_assets',
+        'consents',
+        'companies',
+        'card_templates',
+        'auth_sessions',
+        'audit_logs',
+        'addresses',
+        'webhook_events',
+        'users',
+        'settings',
+        'roles',
+        'products',
+        'email_outbox',
+)
+
+
 def downgrade() -> None:
     """Downgrade schema."""
+    if op.get_bind().dialect.name == "mysql":
+        # MySQL refuses to drop an index that a foreign key still uses, and the circular keys make a step-by-step
+        # downgrade impossible there. Dropping the tables removes their indexes and keys with them.
+        op.execute("SET FOREIGN_KEY_CHECKS=0")
+        for name in _TABLES:
+            op.drop_table(name)
+        op.execute("SET FOREIGN_KEY_CHECKS=1")
+        return
     with op.batch_alter_table('card_templates') as b:
         b.drop_constraint('fk_card_templates_current_version_id_template_versions', type_='foreignkey')
     with op.batch_alter_table('companies') as b:

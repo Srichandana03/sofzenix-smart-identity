@@ -1,10 +1,10 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import Date, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, PrintJobStatus, Timestamps, UUIDPk
+from app.models.base import Base, PrintJobStatus, Timestamps, UTCDateTime, UUIDPk
 from app.models.commerce import OrderItem
 
 
@@ -22,7 +22,7 @@ class PrintJob(UUIDPk, Timestamps, Base):
     rejected_quantity: Mapped[int] = mapped_column(Integer, default=0)
     notes: Mapped[str | None] = mapped_column(Text)
     reprint_of_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("print_jobs.id", ondelete="SET NULL"))
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
     order_item: Mapped[OrderItem] = relationship(lazy="joined")
 
@@ -35,6 +35,6 @@ class Shipment(UUIDPk, Timestamps, Base):
     tracking_number: Mapped[str] = mapped_column(String(120))
     tracking_url: Mapped[str | None] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(16), default="dispatched")  # dispatched|delivered|returned
-    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dispatched_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     estimated_delivery: Mapped[date | None] = mapped_column(Date)
-    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

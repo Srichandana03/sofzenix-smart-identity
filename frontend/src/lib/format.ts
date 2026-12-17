@@ -26,3 +26,16 @@ export function initials(name: string): string {
     .map((p) => p[0]!.toUpperCase())
     .join("");
 }
+
+/** 1536000 -> "1.5 MB", 84000 -> "82 KB" (binary units, as file managers show them). */
+export function fileSize(bytes: number | null | undefined): string {
+  if (bytes == null) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Brochure type label from the real (server-detected) MIME type. */
+export function brochureType(mime: string): string {
+  return mime === "application/pdf" ? "PDF" : mime === "image/png" ? "PNG image" : "JPG image";
+}

@@ -1,6 +1,6 @@
 # Entity-relationship diagram
 
-Generated from the SQLAlchemy models by `python -m scripts.erd` (52 tables). Do not edit by hand.
+Generated from the SQLAlchemy models by `python -m scripts.erd` (53 tables). Do not edit by hand.
 
 Conventions: UUID primary keys, money in integer paise, enum-like columns are strings validated by Python StrEnums, timestamps are timezone-aware.
 
@@ -205,7 +205,31 @@ erDiagram
         string ocr_engine
         timestamptz ocr_at
         text card_qr_text
+        uuid brochure_asset_id FK
+        string card_design
         uuid id PK
+    }
+    customer_submissions {
+        string reference UK
+        string status
+        string full_name
+        string company_name
+        string mobile
+        string email
+        string card_design
+        json details
+        json original
+        text notes
+        timestamptz consent_at
+        string consent_version
+        string form_key UK
+        string dedupe_key UK
+        string source_hash
+        timestamptz reviewed_at
+        uuid profile_id FK,UK
+        uuid id PK
+        timestamptz created_at
+        timestamptz updated_at
     }
     resume_details {
         uuid profile_id FK,UK
@@ -378,6 +402,7 @@ erDiagram
     media_assets ||--o{ profiles : cover_asset_id
     media_assets ||--o{ profiles : photo_asset_id
     media_assets ||--o{ resume_details : resume_asset_id
+    media_assets ||--o{ visiting_card_details : brochure_asset_id
     media_assets ||--o{ visiting_card_details : business_logo_asset_id
     media_assets ||--o{ visiting_card_details : card_back_asset_id
     media_assets ||--o{ visiting_card_details : card_front_asset_id
@@ -399,6 +424,7 @@ erDiagram
     profiles ||--o{ skills : profile_id
     profiles ||--o{ social_links : profile_id
     profiles ||--o{ work_experience : profile_id
+    profiles ||--o| customer_submissions : profile_id
     profiles ||--o| resume_details : profile_id
     profiles ||--o| visiting_card_details : profile_id
 ```
@@ -690,14 +716,14 @@ erDiagram
 
 | Table | Column | References |
 |---|---|---|
-| qr_codes | png_asset_id | media_assets.id |
-| qr_codes | svg_asset_id | media_assets.id |
 | qr_codes | profile_id | profiles.id |
+| qr_codes | svg_asset_id | media_assets.id |
+| qr_codes | png_asset_id | media_assets.id |
 | card_templates | created_by_id | users.id |
 | template_versions | created_by_id | users.id |
+| card_designs | profile_id | profiles.id |
 | card_designs | pdf_asset_id | media_assets.id |
 | card_designs | approved_by_id | users.id |
-| card_designs | profile_id | profiles.id |
 | addresses | user_id | users.id |
 | orders | company_id | companies.id |
 | orders | user_id | users.id |
@@ -714,8 +740,8 @@ erDiagram
 | bulk_import_jobs | uploader_id | users.id |
 | media_assets | owner_id | users.id |
 | media_assets | company_id | companies.id |
-| print_jobs | operator_id | users.id |
 | print_jobs | print_asset_id | media_assets.id |
+| print_jobs | operator_id | users.id |
 | profiles | company_id | companies.id |
 | profiles | user_id | users.id |
 | profile_versions | created_by_id | users.id |

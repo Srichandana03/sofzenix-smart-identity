@@ -11,6 +11,7 @@ from app.models.base import (  # noqa: F401
     QRStatus,
     ReviewStatus,
     RoleName,
+    SubmissionStatus,
     UserStatus,
     Visibility,
     aware,
@@ -61,6 +62,7 @@ from app.models.profile import (  # noqa: F401
     VisitingCardDetails,
     WorkExperience,
 )
+from app.models.submission import CustomerSubmission  # noqa: F401
 from app.models.system import AuditLog, EmailOutbox, Notification, Setting, StoredFile  # noqa: F401
 
 SECTION_MODELS = {

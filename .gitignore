@@ -53,8 +53,6 @@ frontend-build.log
 *.bundle
 *.dump
 backups/
-# AI assistant / editor session files
-.claude/
 *.jsonl
 # test and coverage artefacts
 **/test-results/
@@ -62,3 +60,5 @@ backups/
 .coverage
 htmlcov/
 .ruff_cache/
+# screen recordings (large; kept locally)
+*.webm

@@ -1,19 +1,19 @@
 # Local integration stack: the production topology with local stand-ins for the external providers.
-#   PostgreSQL 16 · ClamAV · Mailpit (SMTP test inbox) · SeaweedFS (S3-compatible) · FastAPI · payment
-#   reconciliation scheduler · Next.js · Caddy · nightly pg_dump backups · a pytest runner (profile "tools").
+#   MySQL 8.4 · ClamAV · Mailpit (SMTP test inbox) · SeaweedFS (S3-compatible) · FastAPI · payment
+#   reconciliation scheduler · Next.js · Caddy · nightly mysqldump backups · a pytest runner (profile "tools").
 # Payments use the in-process MOCK gateway (flagged "simulated" everywhere): no Razorpay credentials are configured.
 # This is NOT a production deployment and does not verify external providers. See deploy/integration/README.md.
 #
 #   sh deploy/integration/it.sh up | test | e2e | status | down | destroy
 #
-# Isolation: project "sofzenix-it", own networks/volumes/images. PostgreSQL sits on an internal-only network and
+# Isolation: project "sofzenix-it", own networks/volumes/images. MySQL sits on an internal-only network and
 # has no published port; ClamAV, SMTP and S3 are not published either. Only the web entry point (Caddy) and the
 # Mailpit inbox UI are published, on 127.0.0.1. The demo dev servers keep ports 3000/8000.
 name: sofzenix-it
 
 x-backend-env: &backend_env
   APP_ENV: development            # mock payments + http://localhost are refused in production by design
-  DATABASE_URL: postgresql+psycopg://sofzenix:${IT_POSTGRES_PASSWORD:?run deploy/integration/make-env.sh}@db:5432/sofzenix
+  DATABASE_URL: mysql+pymysql://sofzenix_app:${IT_MYSQL_PASSWORD:?run deploy/integration/make-env.sh}@db:3306/sofzenix?charset=utf8mb4
   SECRET_KEY: ${IT_SECRET_KEY:?run deploy/integration/make-env.sh}
   PUBLIC_WEB_URL: http://localhost:${IT_HTTP_PORT:-8088}
   CORS_ORIGINS: http://localhost:${IT_HTTP_PORT:-8088}
@@ -54,28 +54,31 @@ x-logging: &logging
 
 networks:
   data:
-    internal: true                 # PostgreSQL: no route to the host or the internet
+    internal: true                 # MySQL: no route to the host or the internet
   app: {}
 
 services:
   db:
-    image: postgres:16-alpine
+    image: mysql:8.4
     restart: unless-stopped
     <<: *logging
     environment:
-      POSTGRES_USER: sofzenix
-      POSTGRES_PASSWORD: ${IT_POSTGRES_PASSWORD}
-      POSTGRES_DB: sofzenix
-      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+      MYSQL_ROOT_PASSWORD: ${IT_MYSQL_ROOT_PASSWORD:?run deploy/integration/make-env.sh}
+      MYSQL_DATABASE: sofzenix
+      MYSQL_USER: sofzenix_app
+      MYSQL_PASSWORD: ${IT_MYSQL_PASSWORD}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_bin", "--max-allowed-packet=64M",
+              "--skip-name-resolve"]
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - mysqldata:/var/lib/mysql
       - ./initdb:/docker-entrypoint-initdb.d:ro
     networks: [data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sofzenix -d sofzenix"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u \"$$MYSQL_USER\" --silent"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      start_period: 120s
+      retries: 30
 
   clamav:
     image: clamav/clamav:stable
@@ -240,14 +243,14 @@ services:
       frontend: { condition: service_healthy }
 
   backup:
-    image: postgres:16-alpine
+    image: mysql:8.4
     restart: unless-stopped
     <<: *logging
     environment:
-      PGHOST: db
-      PGUSER: sofzenix
-      PGPASSWORD: ${IT_POSTGRES_PASSWORD}
-      PGDATABASE: sofzenix
+      DB_HOST: db
+      DB_USER: sofzenix_app
+      DB_PASSWORD: ${IT_MYSQL_PASSWORD}
+      DB_NAME: sofzenix
       BACKUP_DIR: /backups
       BACKUP_RETENTION_DAYS: "7"
       BACKUP_HOUR_UTC: "20"
@@ -272,9 +275,9 @@ services:
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTEST_ADDOPTS: "-p no:cacheprovider"
-      TEST_DATABASE_URL: postgresql+psycopg://sofzenix:${IT_POSTGRES_PASSWORD}@db:5432/sofzenix_test
-      MIGRATIONS_DATABASE_URL: postgresql+psycopg://sofzenix:${IT_POSTGRES_PASSWORD}@db:5432/sofzenix_migrations
-      REQUIRE_TEST_DIALECT: postgresql
+      TEST_DATABASE_URL: mysql+pymysql://sofzenix_app:${IT_MYSQL_PASSWORD}@db:3306/sofzenix_test?charset=utf8mb4
+      MIGRATIONS_DATABASE_URL: mysql+pymysql://sofzenix_app:${IT_MYSQL_PASSWORD}@db:3306/sofzenix_migrations?charset=utf8mb4
+      REQUIRE_TEST_DIALECT: mysql
       # Local service endpoints for tests/integration (each test switches the adapter on itself).
       INTEGRATION: "1"
       CLAMAV_HOST: clamav
@@ -291,12 +294,13 @@ services:
     volumes:
       - ../../backend:/src:ro
       - ../../references:/references:ro  # client card PNGs and sample cards for the OCR tests
+      - ../../frontend/public:/frontend/public:ro  # homepage branding files (tests/test_company_branding.py)
     networks: [data, app]
     depends_on:
       db: { condition: service_healthy }
 
 volumes:
-  pgdata:
+  mysqldata:
   clamav:
   s3data:
   backups:

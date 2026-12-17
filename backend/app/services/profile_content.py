@@ -25,7 +25,7 @@ SECTION_FIELDS = {
     "gallery": ("asset_id", "caption"),
 }
 VISITING_FIELDS = ("business_name", "business_logo_asset_id", "business_description", "industry", "whatsapp",
-                   "website", "address", "maps_url", "hours")
+                   "website", "address", "maps_url", "hours", "brochure_asset_id")
 RESUME_FIELDS = ("objective", "summary", "experience_years", "current_company", "resume_asset_id", "availability",
                  "portfolio_url", "whatsapp")
 CORE_FIELDS = ("display_name", "title", "email", "phone", "location", "about", "additional_info")
@@ -38,7 +38,7 @@ GROUPS = {
     "photo": [("core", "photo_asset_id"), ("core", "cover_asset_id")],
     "about": [("core", "about"), ("core", "additional_info"), ("resume", "objective"), ("resume", "summary"),
               ("visiting", "business_description")],
-    "attachments": [("resume", "resume_asset_id"), ("sections", "gallery")],
+    "attachments": [("resume", "resume_asset_id"), ("sections", "gallery"), ("visiting", "brochure_asset_id")],
     "social_links": [("sections", "social_links"), ("resume", "portfolio_url")],
     "hours": [("visiting", "hours")],
     "gallery": [("sections", "gallery")],
@@ -58,6 +58,8 @@ def build_content(db: Session, p: Profile) -> dict:
     content.update(type=p.type, slug=p.slug, photo_asset_id=_s(p.photo_asset_id),
                    company_id=_s(p.company_id), theme=p.theme or "classic", cover_asset_id=_s(p.cover_asset_id))
     content["visiting"] = {f: _s(getattr(p.visiting, f)) for f in VISITING_FIELDS} if p.visiting else None
+    if p.visiting and p.visiting.card_design:  # only when chosen: earlier versions (Black & Gold) stay identical
+        content["visiting"]["card_design"] = p.visiting.card_design
     content["resume"] = {f: _s(getattr(p.resume, f)) for f in RESUME_FIELDS} if p.resume else None
     sections = {}
     for name, model in SECTION_MODELS.items():
@@ -78,6 +80,8 @@ def filter_content(content: dict, rules: dict[str, str], level: str) -> dict:
     out = {**content, "visiting": dict(content["visiting"]) if content.get("visiting") else None,
            "resume": dict(content["resume"]) if content.get("resume") else None,
            "sections": dict(content.get("sections") or {})}
+    if out["visiting"]:
+        out["visiting"].pop("card_design", None)  # print setting for the administrator, not part of the profile
     for group, paths in GROUPS.items():
         if lvl >= RULE_MIN_LEVEL.get(rules.get(group, FieldRule.PUBLIC), 0):
             continue

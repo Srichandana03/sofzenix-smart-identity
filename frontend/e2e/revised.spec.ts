@@ -54,18 +54,32 @@ async function scanAsVisitor(browser: import("@playwright/test").Browser, qrUrl:
   return { ctx, page };
 }
 
-/** Upload Visiting Card -> read with OCR -> review page. */
-async function uploadAndRead(page: Page, front: string, back?: string) {
-  await page.getByRole("link", { name: "Upload Visiting Card" }).first().click();
-  await expect(page.getByRole("heading", { name: "Upload Visiting Card" })).toBeVisible();
-  await page.getByLabel(/^Card front/).setInputFiles(front);
-  await expect(page.getByRole("img", { name: /Card front: uploaded visiting card/ })).toBeVisible();
-  if (back) {
-    await page.getByLabel("Card back (if available)", { exact: true }).setInputFiles(back);
-    await expect(page.getByRole("img", { name: /Card back .*uploaded visiting card/ })).toBeVisible();
-  }
-  await page.getByRole("button", { name: "Read details from card" }).click();
-  await expect(page.getByRole("heading", { name: "Review client details" })).toBeVisible({ timeout: 120_000 });
+/** Add Client opens the manual form directly (the card upload + OCR step was retired on 2026-12-17). */
+async function addClient(page: Page) {
+  await page.getByRole("link", { name: "Add Client" }).first().click();
+  await expect(page.getByRole("heading", { name: "Add Client" })).toBeVisible();
+  await expect(box(page, "Full name")).toHaveValue("");
+  await expect(page.getByRole("button", { name: /Read details from card|Enter details manually|Choose (front|back) PNG/ })).toHaveCount(0);
+}
+
+/** The details of the fictional "Lotus Interiors" sample card, typed in as the administrator would. */
+async function fillLotus(page: Page, name: string) {
+  await box(page, "Full name").fill(name);
+  await box(page, "Designation").fill("Managing Director");
+  await box(page, "Company name").fill("Lotus Interiors Pvt Ltd");
+  await box(page, "Mobile number").fill("+91 98490 11223");
+  await box(page, "Email address").fill("meera@lotus-interiors.example");
+  await box(page, "Website").fill("https://www.lotus-interiors.example");
+  await box(page, "Office address").fill("Plot 42, Road No. 36, Jubilee Hills, Hyderabad 500033");
+}
+
+/** After choosing a photo file: the crop editor opens on the whole photo; apply it as positioned. */
+async function applyPhoto(page: Page) {
+  const dlg = page.getByTestId("photo-crop-dialog");
+  await expect(dlg).toBeVisible();
+  await expect(dlg.getByTestId("photo-crop-preview").locator("img")).toBeVisible();
+  await dlg.getByRole("button", { name: "Apply photo" }).click();
+  await expect(dlg).toHaveCount(0);
 }
 
 async function saveAndPublish(page: Page) {
@@ -86,40 +100,25 @@ async function saveAndPublishSaved(page: Page) {
   };
 }
 
-test.describe("final client scope: visiting card upload, OCR, links and QR codes", () => {
-  test("client 1: upload card, OCR, review, save, QR, scan, update; the original QR keeps working", async ({ page, browser }) => {
+test.describe("final client scope: Add Client, links and QR codes", () => {
+  test("client 1: Add Client form, save, QR, scan, update; the original QR keeps working", async ({ page, browser }) => {
     test.setTimeout(300_000);
     mkdirSync(OUT, { recursive: true });
     const suffix = unique("x").slice(-5);
     await loginStaff(page, ADMIN.email, ADMIN.password);
     await expect(page).toHaveURL(/\/admin/);
     const nav = page.getByRole("navigation", { name: "Sofzenix navigation" }).first();
-    for (const item of ["Dashboard", "Upload Visiting Card", "Manage Clients", "QR Codes", "Settings"])
+    for (const item of ["Dashboard", "Add Client", "Manage Clients", "QR Codes", "Settings", /^Customer Submissions/])
       await expect(nav.getByRole("link", { name: item, exact: true })).toBeVisible();
     await expect(nav.getByRole("button", { name: "Logout" })).toBeVisible();
     await expect(nav.getByRole("link", { name: /Staff|Orders|Payments|resume/i })).toHaveCount(0);
 
-    // JPG is refused before upload
-    await page.getByRole("link", { name: "Upload Visiting Card" }).first().click();
-    await page.getByLabel(/^Card front/).setInputFiles({ name: "card.jpg", mimeType: "image/jpeg", buffer: JPEG_HEADER });
-    await expect(page.getByText("Please choose a PNG image of the card. JPG/JPEG files are not accepted.")).toBeVisible();
-
-    // 2-4. upload the card (front and back), read it automatically, review
-    await uploadAndRead(page, path.join(CARDS, "lotus-interiors-front.png"), path.join(CARDS, "lotus-interiors-back.png"));
-    await expect(box(page, "Full name")).toHaveValue("Meera Krishnan");
-    await expect(box(page, "Designation")).toHaveValue("Managing Director");
-    await expect(box(page, "Company name")).toHaveValue("Lotus Interiors Pvt Ltd");
-    await expect(box(page, "Mobile number")).toHaveValue("+91 98490 11223");
-    await expect(box(page, "Email address")).toHaveValue("meera@lotus-interiors.example");
-    await expect(box(page, "Website")).toHaveValue("www.lotus-interiors.example");
-    await expect(box(page, "Office address")).toHaveValue("Plot 42, Road No. 36, Jubilee Hills, Hyderabad 500033");
-    await expect(box(page, "WhatsApp number")).toHaveValue(""); // not on the card: left empty
-    await page.getByText(/All text read by OCR/).click();
-    await expect(page.getByText(/\[back\]/)).toBeVisible();
-    // corrections by the administrator (unique name for repeatable runs, full website address, WhatsApp)
+    // Add Client: the manual form opens directly, with no card upload or OCR step
+    await expect(nav.getByRole("link", { name: "Upload Visiting Card" })).toHaveCount(0);
+    await addClient(page);
+    await expect(page.getByText(/Card front|Card back|OCR/)).toHaveCount(0);
     const name = `Meera Krishnan ${suffix}`;
-    await box(page, "Full name").fill(name);
-    await box(page, "Website").fill("https://www.lotus-interiors.example");
+    await fillLotus(page, name);
     await page.getByRole("button", { name: "Same as mobile" }).click();
 
     // 5-7. save -> stored, unique link and QR
@@ -127,7 +126,7 @@ test.describe("final client scope: visiting card upload, OCR, links and QR codes
     expect(c.qrUrl).toMatch(/\/q\/[A-Za-z0-9_-]{16,}$/);
     expect(c.publicUrl).toMatch(/\/p\/meera-krishnan-/);
     await expect(page.getByRole("img", { name: `QR code for ${name}` })).toBeVisible();
-    await expect(page.getByRole("img", { name: /Card front: uploaded visiting card/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /uploaded earlier/ })).toHaveCount(0);
     await expect(page.getByText(/ZOZO/)).toHaveCount(0); // no forced third-party branding
 
     // 8. download the QR code as PNG
@@ -162,14 +161,14 @@ test.describe("final client scope: visiting card upload, OCR, links and QR codes
     await v1.ctx.close();
     await v2.ctx.close();
 
-    // stored: card images, OCR text, reviewed details
+    // stored: the entered details; no card images
     const admin = await session(ADMIN.email);
     const saved = await admin.json<{ designation: string; whatsapp: string; ocr_text: string; card_front_asset_id: string; card_back_asset_id: string }>(
       admin.get(`/admin/identities/${c.id}`));
     expect(saved.designation).toBe("Principal Designer");
     expect(saved.whatsapp).toBe("+91 98490 11223");
-    expect(saved.ocr_text).toContain("Meera Krishnan");
-    expect(saved.card_front_asset_id && saved.card_back_asset_id).toBeTruthy();
+    expect(saved.card_front_asset_id).toBeNull();
+    expect(saved.card_back_asset_id).toBeNull();
 
     // Manage Clients: search finds the record
     await page.getByRole("link", { name: "Manage Clients" }).first().click();
@@ -177,30 +176,25 @@ test.describe("final client scope: visiting card upload, OCR, links and QR codes
     await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
   });
 
-  test("client 2 (different card design) and a photographed gold-on-black card", async ({ page, browser }) => {
-    test.setTimeout(300_000);
+  test("retired card upload: the old address opens Add Client and the API refuses card images and OCR", async ({ page, browser }) => {
+    test.setTimeout(180_000);
     await loginStaff(page, ADMIN.email, ADMIN.password);
-    // synthetic phone photo of a gold-on-black card (fictional): OCR fills name, designation, company; its printed QR
-    // is shown separately
-    await uploadAndRead(page, path.join(CARDS, "kiran-desai-photo-front.png"), path.join(CARDS, "kiran-desai-photo-back.png"));
-    await expect(box(page, "Full name")).toHaveValue("Kiran Desai");
-    await expect(box(page, "Designation")).toHaveValue("Founder & CEO");
-    await expect(box(page, "Company name")).toHaveValue("Example Studio LLP");
-    await expect(box(page, "Mobile number")).toHaveValue("");
-    await expect(page.getByText("QR code found on the uploaded card")).toBeVisible();
-    await expect(page.getByText("https://cards.example.org/k7Qx")).toBeVisible();
-    await expect(box(page, "Additional information")).toHaveValue("");
-    await page.getByRole("button", { name: "Start over" }).click();
-
-    // second client: white-on-navy card, front only
-    const suffix = unique("x").slice(-5);
-    await page.goto("/admin");
-    await uploadAndRead(page, path.join(CARDS, "nimbus-cloud-front.png"));
-    await expect(box(page, "Full name")).toHaveValue("Arjun Mehta");
-    await expect(box(page, "Designation")).toHaveValue("Senior Software Engineer");
-    await expect(box(page, "Company name")).toHaveValue("Nimbus Cloud Technologies");
-    const name = `Arjun Mehta ${suffix}`;
+    await page.goto("/admin/upload");
+    await expect(page).toHaveURL(/\/admin\/clients\/new$/);
+    await expect(page.getByRole("heading", { name: "Add Client" })).toBeVisible();
+    const admin = await session(ADMIN.email);
+    const png = readFileSync(path.join(CARDS, "nimbus-cloud-front.png"));
+    const up = await admin.ctx.post("/api/v1/admin/identities/card-images", {
+      headers: { "X-CSRF-Token": admin.cookies.find((c) => c.name === "sfx_csrf")?.value ?? "" },
+      multipart: { side: "front", file: { name: "card.png", mimeType: "image/png", buffer: png } } });
+    expect(up.status()).toBe(404);
+    expect((await admin.post("/admin/identities/extract", { front_asset_id: "00000000-0000-0000-0000-000000000000" })).status()).toBe(404);
+    // a client entered by hand gets its own link and QR, which opens without login
+    const name = `Arjun Mehta ${unique("x").slice(-5)}`;
+    await addClient(page);
     await box(page, "Full name").fill(name);
+    await box(page, "Designation").fill("Senior Software Engineer");
+    await box(page, "Company name").fill("Nimbus Cloud Technologies");
     const c = await saveAndPublish(page);
     const v = await scanAsVisitor(browser, c.qrUrl);
     await expect(v.page.getByRole("heading", { name })).toBeVisible();
@@ -218,10 +212,10 @@ test.describe("final client scope: visiting card upload, OCR, links and QR codes
       return { file, name: dl.suggestedFilename(), buf: readFileSync(file) };
     };
     await loginStaff(page, ADMIN.email, ADMIN.password);
-    // client 1: from an uploaded card through OCR
-    await uploadAndRead(page, path.join(CARDS, "lotus-interiors-front.png"), path.join(CARDS, "lotus-interiors-back.png"));
+    // client 1: entered with Add Client
+    await addClient(page);
     const name = `Meera Krishnan ${unique("x").slice(-5)}`;
-    await box(page, "Full name").fill(name);
+    await fillLotus(page, name);
     const card = page.getByRole("region", { name: "Physical visiting card" });
     await page.getByRole("button", { name: "Save client" }).click();
     await expect(page.getByText("Publish the client first: the card uses the published details.")).toBeVisible();
@@ -300,8 +294,7 @@ test.describe("final client scope: visiting card upload, OCR, links and QR codes
     if (again) expect(again.qr).toEqual([c.qrUrl]);
 
     // 13. a second client (entered manually, long company name): its own card and QR
-    await page.getByRole("link", { name: "Upload Visiting Card" }).first().click();
-    await page.getByRole("button", { name: "Enter details manually" }).click();
+    await addClient(page);
     const name2 = `Venkata Lakshmi Narasimha ${unique("x").slice(-5)}`;
     await box(page, "Full name").fill(name2);
     await box(page, "Designation").fill("Chief Executive Officer");
@@ -317,68 +310,325 @@ test.describe("final client scope: visiting card upload, OCR, links and QR codes
     if (info3) expect(info3.qr).toEqual([c2.qrUrl]);
   });
 
-  test("manual entry without OCR", async ({ page }) => {
+  test("optional profile photo: none, add, replace, remove; the original QR and the physical card never change", async ({ page, browser }) => {
+    test.setTimeout(300_000);
+    const SHOTS = path.join(__dirname, "..", "..", "docs", "screenshots");
+    mkdirSync(OUT, { recursive: true });
+    mkdirSync(SHOTS, { recursive: true });
+    const FIX = path.join(__dirname, "fixtures"); // synthetic abstract portraits, no real person
+    const download = async (label: string) => {
+      const [dl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: label }).click()]);
+      const file = path.join(OUT, `photo-${dl.suggestedFilename()}`);
+      await dl.saveAs(file);
+      return readFileSync(file);
+    };
+    const physical = async () => ({ front: await download("Download Front (PNG)"), back: await download("Download Back (PNG)") });
+    const identity = async () => ({
+      url: page.url().split("?")[0],
+      qr: (await page.locator("dt:has-text('QR resolver URL') + dd").filter({ visible: true }).innerText()).trim(),
+      link: (await page.locator("dt:has-text('Public profile URL') + dd").filter({ visible: true }).innerText()).trim(),
+    });
+    const saveAndPublishChanges = async () => {
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(page.getByText("Saved changes are not published yet")).toBeVisible();
+      await page.getByRole("button", { name: "Publish changes" }).click();
+      await expect(page.getByText("Saved changes are not published yet")).toHaveCount(0);
+    };
+    /** Scan the ORIGINAL QR as a phone (no account); returns the visible photo locator (or null) and closes nothing. */
+    const visit = async (qrUrl: string, shot?: string, desktop = false) => {
+      const ctx = await browser.newContext({ ...(desktop ? devices["Desktop Chrome"] : devices["Pixel 7"]), baseURL: BASE });
+      const v = await ctx.newPage();
+      await v.goto(new URL(qrUrl).pathname);
+      await expect(v.getByRole("heading", { name, level: 1 })).toBeVisible();
+      await expect(v.getByRole("link", { name: /Save Contact|Add to contacts|vCard/i }).first()).toBeVisible();
+      const img = v.getByTestId("profile-photo");
+      if (shot) await v.screenshot({ path: path.join(SHOTS, shot), fullPage: true });
+      return { ctx, v, img };
+    };
+
     await loginStaff(page, ADMIN.email, ADMIN.password);
-    await page.getByRole("link", { name: "Upload Visiting Card" }).first().click();
-    await page.getByRole("button", { name: "Enter details manually" }).click();
-    await expect(page.getByRole("heading", { name: "Review client details" })).toBeVisible();
+    await addClient(page);
+    const name = `Nandini Rao ${unique("x").slice(-5)}`;
+    await box(page, "Full name").fill(name);
+    await box(page, "Designation").fill("Chief Architect");
+    await box(page, "Company name").fill("Banyan Design Studio");
+    await box(page, "Mobile number").fill("+91 90000 22222");
+    await box(page, "Email address").fill("nandini@example.com");
+    await box(page, "Website").fill("https://example.com");
+    // the client-specific company logo upload is replaced by the optional profile photo
+    await expect(page.getByText("Profile photo (optional)")).toBeVisible();
+    await expect(page.getByText("Upload a personal photograph to display on the client's digital profile when someone scans their QR code.")).toBeVisible();
+    await expect(page.getByText("Company logo (optional)")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Upload photo" })).toBeVisible();
+    // validation messages before anything is sent
+    const input = page.getByLabel("Profile photo", { exact: true }).filter({ visible: true });
+    await input.setInputFiles({ name: "drawing.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg/>") });
+    await expect(page.getByText("Unsupported file type. Please upload a PNG, JPG or JPEG photograph.")).toBeVisible();
+    await input.setInputFiles({ name: "huge.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(5 * 1024 * 1024 + 10, 0xff) });
+    await expect(page.getByText("The photograph is larger than 5 MB. Please choose a smaller file.")).toBeVisible();
+    await input.setInputFiles({ name: "broken.jpg", mimeType: "image/jpeg", buffer: JPEG_HEADER }); // the server checks the content
+    await expect(page.getByText(/not a valid image or is damaged/)).toBeVisible();
+
+    // Scenario B: saved and published without a photo
+    await page.getByRole("button", { name: "Save client" }).click();
+    const c = await saveAndPublishSaved(page);
+    const id0 = await identity();
+    const card0 = await physical();
+    let s = await visit(c.qrUrl, "profile-photo-none-mobile.png");
+    await expect(s.img).toHaveCount(0); // no photo, no placeholder, no empty frame
+    await expect(s.v.locator("img[alt^='Photo of']")).toHaveCount(0);
+    await s.ctx.close();
+
+    // add a photo (JPG): preview, save -> still private, publish -> visible on the ORIGINAL QR
+    await input.setInputFiles(path.join(FIX, "synthetic-portrait-a.jpg"));
+    await applyPhoto(page);
+    await expect(page.getByText("Photo added. Save to keep it.")).toBeVisible();
+    await expect(page.getByRole("img", { name: "Profile photo preview" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Replace photo" })).toBeVisible();
+    await page.screenshot({ path: path.join(SHOTS, "profile-photo-admin-preview.png"), fullPage: true });
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByText("Saved changes are not published yet")).toBeVisible();
+    s = await visit(c.qrUrl);
+    await expect(s.img).toHaveCount(0); // unpublished change stays private
+    await s.ctx.close();
+    await page.getByRole("button", { name: "Publish changes" }).click();
+    await expect(page.getByText("Saved changes are not published yet")).toHaveCount(0);
+    for (const desktop of [false, true]) {
+      s = await visit(c.qrUrl, `profile-photo-${desktop ? "desktop" : "mobile"}.png`, desktop);
+      await expect(s.img).toBeVisible();
+      await expect.poll(() => s.img.evaluate((e: HTMLImageElement) => e.complete ? e.naturalWidth : 0)).toBeGreaterThan(0);
+      expect(await s.img.evaluate((e) => getComputedStyle(e).objectFit)).toBe("cover"); // cropped, never stretched
+      const pb = (await s.img.boundingBox())!;
+      const hb = (await s.v.getByRole("heading", { name, level: 1 }).boundingBox())!;
+      const sec = (await s.v.locator("section").first().boundingBox())!;
+      expect(Math.abs(pb.width - pb.height)).toBeLessThan(1); // circle
+      expect(pb.width).toBeGreaterThanOrEqual(desktop ? 140 : 108);
+      expect(pb.y + pb.height).toBeLessThanOrEqual(hb.y); // above the name
+      expect(Math.abs(pb.x + pb.width / 2 - (sec.x + sec.width / 2))).toBeLessThan(2); // horizontally centred
+      await s.ctx.close();
+    }
+    const firstSrc = await (async () => { const x = await visit(c.qrUrl); const src = await x.img.getAttribute("src"); await x.ctx.close(); return src; })();
+
+    // replace (PNG)
+    await input.setInputFiles(path.join(FIX, "synthetic-portrait-b.png"));
+    await applyPhoto(page);
+    await expect(page.getByText("Photo replaced. Save to keep it.")).toBeVisible();
+    await saveAndPublishChanges();
+    s = await visit(c.qrUrl);
+    await expect(s.img).toBeVisible();
+    expect((await s.img.getAttribute("src"))!.split("?")[0]).not.toBe(firstSrc!.split("?")[0]);
+    await s.ctx.close();
+
+    // remove
+    await page.getByRole("button", { name: "Remove photo" }).click();
+    await expect(page.getByRole("button", { name: "Upload photo" })).toBeVisible();
+    await saveAndPublishChanges();
+    s = await visit(c.qrUrl);
+    await expect(s.img).toHaveCount(0);
+    await expect(s.v.getByText("Chief Architect").first()).toBeVisible();
+    await s.ctx.close();
+
+    // the same client, link, QR address and QR image; physical card identical byte for byte
+    expect(await identity()).toEqual(id0);
+    const card1 = await physical();
+    expect(card1.front.equals(card0.front), "front PNG unchanged").toBe(true);
+    expect(card1.back.equals(card0.back), "back PNG unchanged").toBe(true);
+    const qr = decodeQr(path.join(OUT, `photo-${c.publicUrl.split("/p/")[1]}-visiting-card-back.png`));
+    if (qr) expect(qr).toEqual([c.qrUrl]);
+  });
+
+  test("optional company brochure with and without a photo: add, preview, view, download, replace, remove; QR and card unchanged", async ({ page, browser }) => {
+    test.setTimeout(300_000);
+    const SHOTS = path.join(__dirname, "..", "..", "docs", "screenshots");
+    mkdirSync(OUT, { recursive: true });
+    mkdirSync(SHOTS, { recursive: true });
+    const FIX = path.join(__dirname, "fixtures"); // synthetic brochures and portraits, fictional company
+    const PDF = path.join(FIX, "synthetic-brochure.pdf");
+    const FLYER = path.join(FIX, "synthetic-brochure-flyer.png");
+    const download = async (label: string) => {
+      const [dl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: label }).click()]);
+      const file = path.join(OUT, `brochure-${dl.suggestedFilename()}`);
+      await dl.saveAs(file);
+      return readFileSync(file);
+    };
+    const physical = async () => ({ front: await download("Download Front (PNG)"), back: await download("Download Back (PNG)") });
+    const identity = async () => ({
+      url: page.url().split("?")[0],
+      qr: (await page.locator("dt:has-text('QR resolver URL') + dd").filter({ visible: true }).innerText()).trim(),
+      link: (await page.locator("dt:has-text('Public profile URL') + dd").filter({ visible: true }).innerText()).trim(),
+    });
+    const saveChanges = async () => {
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(page.getByText("Saved changes are not published yet")).toBeVisible();
+    };
+    const publishChanges = async () => {
+      await page.getByRole("button", { name: "Publish changes" }).click();
+      await expect(page.getByText("Saved changes are not published yet")).toHaveCount(0);
+    };
+    /** Scan the ORIGINAL QR as a visitor (no account). */
+    const visit = async (qrUrl: string, shot?: string, desktop = false) => {
+      const ctx = await browser.newContext({ ...(desktop ? devices["Desktop Chrome"] : devices["Pixel 7"]), baseURL: BASE, acceptDownloads: true });
+      const v = await ctx.newPage();
+      await v.goto(new URL(qrUrl).pathname);
+      await expect(v.getByRole("heading", { name, level: 1 })).toBeVisible();
+      await expect(v.getByRole("link", { name: /Save Contact/i }).first()).toBeVisible();
+      if (shot) await v.screenshot({ path: path.join(SHOTS, shot), fullPage: true });
+      return { ctx, v, section: v.getByTestId("brochure-section"), photo: v.getByTestId("profile-photo") };
+    };
+
+    await loginStaff(page, ADMIN.email, ADMIN.password);
+    await addClient(page);
+    const name = `Kavya Iyer ${unique("x").slice(-5)}`;
+    await box(page, "Full name").fill(name);
+    await box(page, "Designation").fill("Founder");
+    await box(page, "Company name").fill("Banyan Design Studio");
+    await box(page, "Mobile number").fill("+91 90000 33333");
+    await box(page, "Email address").fill("kavya@example.com");
+    await expect(page.getByText("Company brochure (optional)")).toBeVisible();
+    await expect(page.getByText("Upload a company brochure to allow visitors to view or download information about the company and its services when they scan the client's QR code.")).toBeVisible();
+    await expect(page.getByText(/PDF, PNG, JPG or JPEG, up to 2 MB/)).toBeVisible();
+    const input = page.getByLabel("Company brochure", { exact: true }).filter({ visible: true });
+    await input.setInputFiles({ name: "logo.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg/>") });
+    await expect(page.getByText("Unsupported file type. Please upload the brochure as a PDF, PNG, JPG or JPEG file.")).toBeVisible();
+    await input.setInputFiles({ name: "big.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(2 * 1024 * 1024 + 10, 0x25) });
+    await expect(page.getByText("The brochure is larger than 2 MB. Please upload a smaller file.")).toBeVisible();
+    await input.setInputFiles({ name: "broken.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7\ngarbage\n%%EOF\n") });
+    await expect(page.getByText(/This PDF is damaged or is not a valid PDF file/)).toBeVisible();
+
+    // Scenario C: brochure, no photo. Uploaded while creating the client.
+    await input.setInputFiles(PDF);
+    await expect(page.getByText("Brochure uploaded. Save to keep it.")).toBeVisible();
+    await expect(page.getByTestId("brochure-file")).toContainText("synthetic-brochure.pdf");
+    await expect(page.getByTestId("brochure-file")).toContainText(/PDF · \d+ KB/);
+    const preview = page.getByRole("link", { name: /Preview brochure/ });
+    const pr = await page.request.get((await preview.getAttribute("href"))!);
+    expect(pr.headers()["content-type"]).toBe("application/pdf");
+    expect(Buffer.from(await pr.body()).equals(readFileSync(PDF))).toBe(true);
+    await page.getByRole("button", { name: "Save client" }).click();
+    const c = await saveAndPublishSaved(page);
+    const id0 = await identity();
+    const card0 = await physical();
+    await page.getByText("Company brochure (optional)").filter({ visible: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(SHOTS, "brochure-admin-section.png") });
+    let s = await visit(c.qrUrl, "brochure-c-no-photo-mobile.png");
+    await expect(s.section).toBeVisible();
+    await expect(s.photo).toHaveCount(0);
+    await expect(s.section.getByRole("heading", { name: "Company Brochure" })).toBeVisible();
+    await expect(s.section.getByText("Explore our company, products and services.")).toBeVisible();
+    const view = s.section.getByRole("link", { name: /View Brochure/ });
+    expect(await view.getAttribute("target")).toBe("_blank");
+    const vr = await s.v.request.get((await view.getAttribute("href"))!);
+    expect(vr.headers()["content-type"]).toBe("application/pdf");
+    expect(vr.headers()["content-disposition"]).toMatch(/^inline; filename="synthetic-brochure.pdf"/);
+    const [dl] = await Promise.all([s.v.waitForEvent("download"), s.section.getByRole("link", { name: /Download Brochure/ }).click()]);
+    expect(dl.suggestedFilename()).toBe("synthetic-brochure.pdf");
+    const saved = path.join(OUT, "brochure-visitor-download.pdf");
+    await dl.saveAs(saved);
+    expect(readFileSync(saved).equals(readFileSync(PDF)), "original bytes").toBe(true);
+    const navBox = (await s.v.getByRole("navigation", { name: "Contact actions" }).boundingBox())!;
+    expect((await s.section.boundingBox())!.y).toBeGreaterThan(navBox.y); // below the contact links
+    await s.ctx.close();
+
+    // Scenario A: add a photo as well
+    await page.getByLabel("Profile photo", { exact: true }).filter({ visible: true }).setInputFiles(path.join(FIX, "synthetic-portrait-a.jpg"));
+    await applyPhoto(page);
+    await expect(page.getByText("Photo added. Save to keep it.")).toBeVisible();
+    await saveChanges();
+    await publishChanges();
+    for (const desktop of [false, true]) {
+      s = await visit(c.qrUrl, `brochure-a-photo-and-brochure-${desktop ? "desktop" : "mobile"}.png`, desktop);
+      await expect(s.photo).toBeVisible();
+      await expect(s.section).toBeVisible();
+      await s.ctx.close();
+    }
+
+    // replace with a PNG flyer: saved but unpublished -> visitors still get the PDF
+    await input.setInputFiles(FLYER);
+    await expect(page.getByText("Brochure replaced. Save to keep it.")).toBeVisible();
+    await expect(page.getByTestId("brochure-file")).toContainText("PNG image");
+    await saveChanges();
+    s = await visit(c.qrUrl);
+    await expect(s.section).toContainText("synthetic-brochure.pdf");
+    const oldLink = (await s.section.getByRole("link", { name: /View Brochure/ }).getAttribute("href"))!;
+    await s.ctx.close();
+    await publishChanges();
+    s = await visit(c.qrUrl);
+    await expect(s.section).toContainText("synthetic-brochure-flyer.png");
+    const ir = await s.v.request.get((await s.section.getByRole("link", { name: /View Brochure/ }).getAttribute("href"))!);
+    expect(ir.headers()["content-type"]).toBe("image/png");
+    expect((await s.v.request.get(oldLink)).status()).toBe(404); // only the latest published brochure
+    await s.ctx.close();
+
+    // Scenario B: remove the brochure (photo stays)
+    await page.getByRole("button", { name: "Remove brochure" }).click();
+    await expect(page.getByRole("button", { name: "Upload brochure" })).toBeVisible();
+    await saveChanges();
+    await publishChanges();
+    s = await visit(c.qrUrl, "brochure-b-photo-only-mobile.png");
+    await expect(s.photo).toBeVisible();
+    await expect(s.section).toHaveCount(0); // no empty section, no placeholder
+    await s.ctx.close();
+
+    // Scenario D: neither
+    await page.getByRole("button", { name: "Remove photo" }).click();
+    await saveChanges();
+    await publishChanges();
+    s = await visit(c.qrUrl, "brochure-d-neither-mobile.png");
+    await expect(s.photo).toHaveCount(0);
+    await expect(s.section).toHaveCount(0);
+    await expect(s.v.getByText("Founder").first()).toBeVisible();
+    await s.ctx.close();
+
+    // the same client, link and QR; physical card identical byte for byte
+    expect(await identity()).toEqual(id0);
+    const card1 = await physical();
+    expect(card1.front.equals(card0.front), "front PNG unchanged").toBe(true);
+    expect(card1.back.equals(card0.back), "back PNG unchanged").toBe(true);
+    const qr = decodeQr(path.join(OUT, `brochure-${c.publicUrl.split("/p/")[1]}-visiting-card-back.png`));
+    if (qr) expect(qr).toEqual([c.qrUrl]);
+  });
+
+  test("Add Client: only a name is needed", async ({ page }) => {
+    await loginStaff(page, ADMIN.email, ADMIN.password);
+    await addClient(page);
     await expect(box(page, "Full name")).toHaveValue("");
     await box(page, "Full name").fill(`Manual ${unique("Entry").slice(-5)}`);
     await page.getByRole("button", { name: "Save client" }).click();
     await expect(page.getByText("Saved in the database.").filter({ visible: true })).toBeVisible();
   });
 
-  test("homepage: company logo and company QR in the hero, information boxes below (desktop and mobile)", async ({ page, browser }) => {
+  test("homepage: original company logo and company QR in the About section (desktop and mobile)", async ({ page, browser }) => {
     mkdirSync(OUT, { recursive: true });
     const COMPANY_QR = "https://www.sofzenix.com/"; // decoded from references/company-branding/sofzenix-company-qr.webp.png
     const check = async (p: Page, label: string) => {
-      await p.goto("/");
-      // left side unchanged
-      await expect(p.getByText("Sofzenix Smart Digital Identity", { exact: true })).toBeVisible();
-      const h1 = p.getByRole("heading", { level: 1, name: "Digital visiting cards with a QR code." });
-      await expect(h1).toBeVisible();
-      await expect(p.getByText(/Scan a Sofzenix QR code or open a client.s link/)).toBeVisible();
-      const signIn = p.getByRole("main").getByRole("link", { name: "Administrator sign in" });
-      await expect(signIn).toBeVisible();
-      // branding container with the two original (recoloured) images, both loaded
-      const brand = p.getByRole("group", { name: "Sofzenix IT Solutions" });
+      await p.goto("/#about");
+      await expect(p.getByRole("heading", { level: 1 })).toHaveCount(1);
+      const brand = p.getByRole("main").getByRole("group", { name: "Sofzenix IT Solutions" });
       const logo = brand.getByRole("img", { name: "Sofzenix IT Solutions logo" });
       const qr = brand.getByRole("img", { name: /Sofzenix company QR code/ });
+      await qr.scrollIntoViewIfNeeded();
       for (const img of [logo, qr]) {
         await expect(img).toBeVisible();
-        expect(await img.evaluate((e: HTMLImageElement) => e.complete && e.naturalWidth > 0)).toBe(true);
+        await expect.poll(() => img.evaluate((e: HTMLImageElement) => e.complete && e.naturalWidth > 0)).toBe(true);
       }
       expect(await qr.evaluate((e: HTMLImageElement) => e.currentSrc)).toMatch(/\/branding\/sofzenix-company-qr-gold\.png$/);
-      // the three information boxes, below the hero
-      const info = p.getByRole("region", { name: "About the platform" });
-      for (const t of ["Digital visiting cards", "Stable QR codes", "Managed by Sofzenix"])
-        await expect(info.getByText(t, { exact: true })).toBeVisible();
-      const [bh, bs, bb, bl, bq, bi] = await Promise.all([h1, signIn, brand, logo, qr, info].map(async (l) => (await l.boundingBox())!));
+      const [bl, bq] = await Promise.all([logo, qr].map(async (l) => (await l.boundingBox())!));
       expect(bl.y + bl.height).toBeLessThanOrEqual(bq.y); // logo above the QR
-      expect(bi.y).toBeGreaterThanOrEqual(bb.y + bb.height); // info boxes below the branding container
-      expect(bi.y).toBeGreaterThanOrEqual(bs.y + bs.height);
       expect(bq.width).toBeGreaterThanOrEqual(200); // comfortable to scan from a screen
       expect(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
       // independent decode of the QR as the browser renders it
       const shot = path.join(OUT, `homepage-company-qr-${label}.png`);
       await qr.screenshot({ path: shot });
-      const info2 = cardInfo(shot);
-      if (info2) expect(info2.qr).toEqual([COMPANY_QR]);
-      await p.screenshot({ path: path.join(OUT, `homepage-${label}.png`), fullPage: true });
-      return { bh, bs, bb, bi };
+      const info = cardInfo(shot);
+      if (info) expect(info.qr).toEqual([COMPANY_QR]);
     };
-    // desktop: text left, branding container right, boxes in one row below
     await page.setViewportSize({ width: 1366, height: 900 });
-    const d = await check(page, "desktop");
-    expect(d.bb.x).toBeGreaterThan(d.bh.x + d.bh.width - 1);
-    expect(Math.abs((d.bb.y + d.bb.height / 2) - (d.bh.y + d.bh.height / 2))).toBeLessThan(250); // same row
-    // mobile: heading, description, sign in, then branding, then the boxes
+    await check(page, "desktop");
     const ctx = await browser.newContext({ ...devices["Pixel 7"], baseURL: BASE });
-    const m = await check(await ctx.newPage(), "mobile");
-    expect(m.bb.y).toBeGreaterThanOrEqual(m.bs.y + m.bs.height);
+    await check(await ctx.newPage(), "mobile");
     await ctx.close();
     // administrator sign-in still works from the homepage
-    await page.getByRole("main").getByRole("link", { name: "Administrator sign in" }).click();
+    await page.getByRole("banner").getByRole("link", { name: "Admin Sign In" }).click();
     await expect(page).toHaveURL(/\/login/);
   });
 
@@ -426,7 +676,7 @@ test.describe("final client scope: visiting card upload, OCR, links and QR codes
     const health = await (await request.get("/api/v1/health")).json();
     expect(health.features).toEqual({ commerce: false, public_signup: false });
     await page.goto("/");
-    await expect(page.getByRole("link", { name: "Administrator sign in" }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "Admin Sign In" }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: /Get started|Pricing/ })).toHaveCount(0);
   });
 });

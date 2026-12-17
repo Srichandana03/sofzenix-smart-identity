@@ -146,6 +146,16 @@ export interface ProfileDetail extends ProfileSummary {
 
 export type ProfileTheme = "classic" | "signature";
 
+/** Optional company brochure (PDF, PNG or JPEG, served byte-for-byte through short-lived signed links). */
+export interface Brochure {
+  asset_id: string;
+  name: string;
+  mime: string;
+  bytes: number;
+  view_url: string;
+  download_url: string;
+}
+
 export interface PublicProfile {
   result: "ok" | "restricted";
   slug: string;
@@ -159,6 +169,7 @@ export interface PublicProfile {
   cover_url?: string | null;
   logo_url?: string | null;
   gallery?: { url: string | null; caption: string | null }[];
+  brochure?: Brochure | null;
   has_resume_file?: boolean;
   page_url?: string;
   published_at?: string;

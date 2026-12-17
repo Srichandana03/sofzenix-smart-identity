@@ -111,7 +111,8 @@ def _check_qr(db: Session, qr_id, profile: Profile) -> None:
 # ------------------------------------------------------------------ templates
 @router.get("/templates")
 def list_templates(type: Literal["visiting", "resume"] | None = None, db: Session = Depends(get_db)):
-    q = select(CardTemplate).where(CardTemplate.active.is_(True)).order_by(CardTemplate.sort_order)
+    q = select(CardTemplate).where(CardTemplate.active.is_(True), CardTemplate.type != "client") \
+        .order_by(CardTemplate.sort_order)
     if type:
         q = q.where(CardTemplate.type == type)
     return [template_out(t) for t in db.scalars(q)]

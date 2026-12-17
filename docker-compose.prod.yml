@@ -1,10 +1,13 @@
-# Production stack: Caddy (HTTPS) -> Next.js + FastAPI -> PostgreSQL, with ClamAV, a payment-reconciliation
-# scheduler and nightly pg_dump backups.
-# Usage (see PRODUCTION_DEPLOYMENT_GUIDE.md):
+# Production stack: Caddy (HTTPS) -> Next.js + FastAPI -> MySQL 8.4, with ClamAV (upload scanning) and nightly
+# mysqldump backups.
+# Usage (see docs/PRODUCTION_DEPLOYMENT.md):
 #   cp deploy/production.env.example .env && edit .env          # compose variables (domain, image tag, DB password)
 #   cp backend/.env.production.example backend/.env.production   # application settings and secrets
 #   docker compose -f docker-compose.prod.yml up -d --build
-# Only ports 80/443 are published. Uploads go to S3-compatible storage (required in production).
+# Only ports 80/443 are published. Uploaded files (card images, photos, brochures) are stored in MySQL
+# (STORAGE_BACKEND=database), so the database volume and its backups hold everything.
+# On the first start the "migrate" service creates every table and the base data in the empty database (no SQL file
+# needs to be imported). The application connects as MYSQL_USER, which can use only its own database (never root).
 name: sofzenix
 
 x-restart: &restart
@@ -16,20 +19,30 @@ x-logging: &logging
 
 services:
   db:
-    image: postgres:16-alpine
+    image: mysql:8.4
     <<: [*restart, *logging]
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-sofzenix}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-sofzenix}
-    command: ["postgres", "-c", "max_connections=${PG_MAX_CONNECTIONS:-100}", "-c", "shared_buffers=256MB"]
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}   # administration only, never the app
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-sofzenix}
+      MYSQL_USER: ${MYSQL_USER:-sofzenix_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_bin
+      - --max-connections=${MYSQL_MAX_CONNECTIONS:-151}
+      - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL:-256M}
+      - --max-allowed-packet=64M          # uploads up to 20 MB are stored in the database
+      - --skip-name-resolve
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - mysqldata:/var/lib/mysql
+      - ./deploy/mysql-init:/docker-entrypoint-initdb.d:ro   # first start only: restore-drill database grant
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # over TCP, so it stays unhealthy while the image initialises the database on its socket-only first start
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u \"$$MYSQL_USER\" --silent"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      start_period: 120s
+      retries: 30
     # no published port: reachable only on the internal network
 
   clamav:
@@ -51,7 +64,7 @@ services:
     env_file: backend/.env.production
     environment: &backend_env
       APP_ENV: production
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-sofzenix}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-sofzenix}
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-sofzenix_app}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-sofzenix}?charset=utf8mb4
       PUBLIC_WEB_URL: https://${DOMAIN:?set DOMAIN in .env}
       CORS_ORIGINS: https://${DOMAIN}
       COOKIE_SECURE: "true"
@@ -71,7 +84,7 @@ services:
     env_file: backend/.env.production
     environment:
       <<: *backend_env
-      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       FORWARDED_ALLOW_IPS: "*"   # only Caddy can reach this container (internal network)
     command: ["serve"]
     depends_on:
@@ -83,8 +96,8 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   scheduler:
-    # Payment reconciliation every 10 min: recovers payments whose checkout callback and webhook were both missed,
-    # refunds duplicate captures, syncs pending refunds (python -m app.jobs reconcile; idempotent).
+    # Switched-off commercial scope only (payment reconciliation). Not started unless the "commerce" profile is enabled.
+    profiles: ["commerce"]
     image: ${IMAGE_PREFIX:-sofzenix}/backend:${IMAGE_TAG:-latest}
     <<: [*restart, *logging]
     env_file: backend/.env.production
@@ -136,14 +149,15 @@ services:
       frontend: { condition: service_healthy }
 
   backup:
-    # Nightly pg_dump (custom format) with retention; optional off-site upload hook (BACKUP_UPLOAD_CMD).
-    image: postgres:16-alpine
+    # Nightly mysqldump (consistent snapshot, gzip) with retention; optional off-site upload hook (BACKUP_UPLOAD_CMD).
+    # Uses the application user (no root password in this container).
+    image: mysql:8.4
     <<: [*restart, *logging]
     environment:
-      PGHOST: db
-      PGUSER: ${POSTGRES_USER:-sofzenix}
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-      PGDATABASE: ${POSTGRES_DB:-sofzenix}
+      DB_HOST: db
+      DB_USER: ${MYSQL_USER:-sofzenix_app}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      DB_NAME: ${MYSQL_DATABASE:-sofzenix}
       BACKUP_DIR: /backups
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-20}   # 20:00 UTC = 01:30 IST
@@ -151,13 +165,14 @@ services:
     volumes:
       - ./deploy/backup.sh:/usr/local/bin/backup.sh:ro
       - ./deploy/backup-loop.sh:/usr/local/bin/backup-loop.sh:ro
+      - ./deploy/restore.sh:/usr/local/bin/restore.sh:ro
       - backups:/backups
     entrypoint: ["/bin/sh", "/usr/local/bin/backup-loop.sh"]
     depends_on:
       db: { condition: service_healthy }
 
 volumes:
-  pgdata:
+  mysqldata:
   clamav:
   caddy_data:
   caddy_config:

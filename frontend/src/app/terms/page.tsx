@@ -9,6 +9,16 @@ export default function TermsPage() {
   if (!COMMERCE_ENABLED) return (
     <LegalPage title="Terms of use">
       <section>
+        <h2>Requesting a card</h2>
+        <ul>
+          <li>The &ldquo;Get Your Card&rdquo; form sends a request to Sofzenix. It is not an order and no payment is taken on
+            this website. Sofzenix reviews each request and may contact you or decline it.</li>
+          <li>Send only details you are entitled to share, and only for yourself or someone who has asked you to.</li>
+          <li>Pictures of cards on this website are samples. People and companies shown on them are fictional, and printed
+            colours can differ slightly from a screen.</li>
+        </ul>
+      </section>
+      <section>
         <h2>Client details</h2>
         <ul>
           <li>Each client&apos;s page shows the details Sofzenix has published from their visiting card. Please tell Sofzenix

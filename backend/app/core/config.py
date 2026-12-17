@@ -1,11 +1,12 @@
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 INSECURE_DEFAULT_SECRET = "dev-insecure-secret-change-me-0123456789abcdef"  # noqa: S105 - sentinel refused in production
-DEFAULT_ADMIN_PASSWORD = "ChangeMe!Admin123"  # noqa: S105 - sentinel refused in production
+# A password published in earlier development examples: refused in production if an old .env file still contains it.
+DEFAULT_ADMIN_PASSWORD = "ChangeMe!Admin123"  # noqa: S105
 
 
 class Settings(BaseSettings):
@@ -19,12 +20,15 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
 
     database_url: str = "sqlite:///./dev.db"
-    # Connection pool (PostgreSQL only; SQLite ignores these). Per worker process: keep
-    # workers x (pool_size + max_overflow) below PostgreSQL max_connections (default 100).
+    # Connection pool (MySQL/PostgreSQL; SQLite ignores these). Per worker process: keep
+    # workers x (pool_size + max_overflow) well below the server's max_connections (MySQL default 151).
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_timeout: int = 30  # seconds to wait for a free connection
     db_pool_recycle: int = 1800  # seconds; recycle before proxies/firewalls drop idle connections
+    # API requests in progress at once per worker (app/core/concurrency.py); 0 = DB_POOL_SIZE + DB_MAX_OVERFLOW,
+    # so a request in progress can always get a database connection. Others wait in a queue.
+    max_concurrent_requests: int = Field(0, ge=0)
     log_format: Literal["text", "json"] = "text"  # json: one JSON object per line, for log shippers
     secret_key: str = INSECURE_DEFAULT_SECRET
     access_token_minutes: int = 15
@@ -52,6 +56,13 @@ class Settings(BaseSettings):
     s3_secret_key: str = ""
     signed_url_seconds: int = 3600
     max_upload_mb: int = 5
+    # Optional company brochure (PDF, PNG, JPG/JPEG) per client, stored byte-for-byte in the configured storage. Each
+    # brochure is kept in full (Neon Free has ~0.5 GB), so the limit stays small; raise it only if storage allows.
+    brochure_max_mb: int = Field(2, ge=1, le=20)
+    # clamav: every upload is scanned by clamd before it is stored. none: no scanner. Production accepts none only in the
+    # final client scope (commerce and public sign-up off), where the signed-in administrator is the only person who
+    # can upload and every file is validated by content (images decoded and re-encoded, brochures structurally checked);
+    # clamd needs over 1 GB of memory, more than a 512 MB host has. With commerce or sign-up on, clamav stays required.
     malware_scanner: Literal["none", "clamav"] = "none"
     clamav_host: str = "clamav"
     clamav_port: int = 3310
@@ -65,6 +76,10 @@ class Settings(BaseSettings):
     # Profile photos and company logos must be PNG files (client requirement); they are stored as PNG, never
     # re-encoded to JPEG, so transparency and black backgrounds survive.
     png_only_images: bool = True
+    # Visiting card upload + OCR (SRS F-02/F-03) was retired at the client's request (2026-12-17): clients are added
+    # with the manual form. While false, POST /admin/identities/card-images and /extract return 404. Card images
+    # uploaded earlier stay stored and are still shown to the administrator.
+    card_upload_enabled: bool = False
 
     payment_provider: Literal["mock", "razorpay"] = "mock"
     razorpay_key_id: str = ""
@@ -81,8 +96,10 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_starttls: bool = True
 
-    seed_admin_email: str = "admin@sofzenix.local"
-    seed_admin_password: str = DEFAULT_ADMIN_PASSWORD
+    # Empty by default: no administrator with a known password is ever created. Use `python -m app.admin_cli
+    # create-admin`, or set both to create the first administrator during seeding.
+    seed_admin_email: str = ""
+    seed_admin_password: str = ""
 
     rate_limit_login_per_minute: int = 10
     rate_limit_public_per_minute: int = 120
@@ -102,14 +119,26 @@ class Settings(BaseSettings):
 
     @field_validator("database_url", mode="before")
     @classmethod
-    def _psycopg_driver(cls, v):
-        """Hosting providers (Render, Neon, Supabase, Heroku) hand out postgres:// or postgresql:// URLs; SQLAlchemy
-        needs the psycopg 3 driver named explicitly."""
-        if isinstance(v, str):
-            for prefix in ("postgres://", "postgresql://"):
-                if v.startswith(prefix):
-                    return "postgresql+psycopg://" + v[len(prefix):]
+    def _database_driver(cls, v):
+        """MySQL URLs use the PyMySQL driver and always talk utf8mb4 (mysql://u:p@db/sofzenix ->
+        mysql+pymysql://u:p@db/sofzenix?charset=utf8mb4). postgres:// / postgresql:// URLs (kept working for the
+        retained PostgreSQL code path) need the psycopg 3 driver named explicitly."""
+        if not isinstance(v, str):
+            return v
+        for prefix in ("postgres://", "postgresql://"):
+            if v.startswith(prefix):
+                return "postgresql+psycopg://" + v[len(prefix):]
+        if v.startswith(("mysql://", "mysql+pymysql://")):
+            from sqlalchemy.engine import make_url
+            url = make_url(v).set(drivername="mysql+pymysql")
+            if url.query.get("charset") != "utf8mb4":
+                url = url.update_query_dict({"charset": "utf8mb4"})
+            return url.render_as_string(hide_password=False)
         return v
+
+    @property
+    def request_limit(self) -> int:
+        return self.max_concurrent_requests or self.db_pool_size + self.db_max_overflow
 
     @property
     def mfa_in_use(self) -> bool:
@@ -133,10 +162,11 @@ class Settings(BaseSettings):
         return self.demo_problems() if self.app_env == "demo" else []
 
     def demo_problems(self) -> list[str]:
-        """Minimum for a temporary public demonstration. Same essentials as production (secrets, HTTPS, PostgreSQL,
+        """Minimum for a temporary public demonstration. Same essentials as production (secrets, HTTPS, a real database,
         persistent storage, no default admin password, no commercial features); dev email/scanner allowed."""
         keep = ("SECRET_KEY", "COOKIE_SECURE", "PUBLIC_WEB_URL must be an https", "SQLite", "SMTP_HOST", "S3_BUCKET",
-                "S3_PUBLIC_ENDPOINT_URL", "CLAMAV_HOST", "CORS_ORIGINS", "SEED_ADMIN_PASSWORD", "ADMIN_MFA_REQUIRED")
+                "DATABASE_URL must use the restricted", "S3_PUBLIC_ENDPOINT_URL", "CLAMAV_HOST", "CORS_ORIGINS",
+                "SEED_ADMIN_PASSWORD", "ADMIN_MFA_REQUIRED")
         p = [x for x in self.production_problems() if x.startswith(keep)]
         if self.storage_backend == "local":
             p.append("STORAGE_BACKEND=local loses uploads on hosts without a persistent disk; use database or s3")
@@ -169,7 +199,15 @@ class Settings(BaseSettings):
                 p.append("PUBLIC_WEB_URL must be only the site origin, e.g. https://verify.example.com "
                          "(no path, query or credentials)")
         if self.database_url.startswith("sqlite"):
-            p.append("SQLite is not supported in production; use PostgreSQL")
+            p.append("SQLite is not supported in production; use MySQL 8.4")
+        elif self.database_url.startswith("mysql"):
+            from sqlalchemy.engine import make_url
+            url = make_url(self.database_url)
+            if (url.username or "").lower() == "root":
+                p.append("DATABASE_URL must use the restricted application database user, not the MySQL root account")
+            if _remote_host(url.host) and not url.query.get("ssl_ca"):
+                p.append("DATABASE_URL points to a MySQL server over the network: add ?ssl_ca=/etc/ssl/certs/"
+                         "ca-certificates.crt (or the provider's CA file) so the connection is encrypted and verified")
         if self.email_backend == "smtp" and not self.smtp_host:
             p.append("SMTP_HOST is required when EMAIL_BACKEND=smtp")
         if self.storage_backend == "s3" and not self.s3_bucket:
@@ -186,13 +224,26 @@ class Settings(BaseSettings):
             p.append("EMAIL_BACKEND=console only logs emails; configure SMTP")
         if self.storage_backend == "local":
             p.append("STORAGE_BACKEND=local is single-node only; configure S3-compatible storage")
-        if self.malware_scanner == "none":
-            p.append("MALWARE_SCANNER must be configured (clamav)")
+        if self.malware_scanner == "none" and (self.commerce_enabled or self.public_signup_enabled):
+            p.append("MALWARE_SCANNER must be configured (clamav) when commerce or public sign-up is enabled")
         if self.seed_admin_password == DEFAULT_ADMIN_PASSWORD:
             p.append("SEED_ADMIN_PASSWORD must be changed")
         if self.commerce_enabled and not self.admin_mfa_required:
             p.append("ADMIN_MFA_REQUIRED must be true")
         return p
+
+
+def _remote_host(host: str | None) -> bool:
+    """A database host reached over a network we do not control: a public name or address. Names without a dot (a
+    Docker/Compose service such as "db"), localhost and private addresses are on the same private network."""
+    import ipaddress
+    host = (host or "").lower()
+    if not host or host == "localhost" or "." not in host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return not host.endswith((".local", ".internal", ".lan"))
 
 
 @lru_cache

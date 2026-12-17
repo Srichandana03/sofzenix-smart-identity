@@ -7,9 +7,11 @@ public page or the QR resolver; they never log in.
 The flat payload maps onto the existing profile tables so every other part of the platform (public page, privacy
 filter, vCard, resume PDF, card layouts) keeps working unchanged:
 
-- core `profiles`: full name, designation, mobile, email, about the person, additional information, photo;
+- core `profiles`: full name, designation, mobile, email, about the person, additional information, photo (the
+  client's optional personal photograph: digital profile only, never on the physical card);
 - `visiting_card_details` (for both types): company name, about the company, WhatsApp, website, office address,
-  maps link, company logo;
+  maps link, company logo, company brochure (optional PDF/PNG/JPEG kept byte-for-byte: digital profile only, never
+  on the physical card);
 - `resume_details` (resumes): professional summary and current company;
 - section tables: services and products, social links, education, experience, skills, projects, certifications,
   achievements.
@@ -27,9 +29,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.routes.assets import asset_out
@@ -52,6 +55,7 @@ from app.models import (
     BusinessService,
     CardTemplate,
     Certification,
+    CustomerSubmission,
     Education,
     MediaAsset,
     OrderItem,
@@ -66,12 +70,14 @@ from app.models import (
     ReviewStatus,
     Skill,
     SocialLink,
+    SubmissionStatus,
     Visibility,
     VisitingCardDetails,
     WorkExperience,
+    aware,
 )
 from app.schemas import Phone, Url
-from app.services import cards, ocr, storage, template_specs
+from app.services import cards, client_designs, ocr, storage
 from app.services import pdf as pdfsvc
 from app.services import qr as qrsvc
 from app.services.audit import audit
@@ -111,8 +117,13 @@ def _blank_to_none(v):
     return v.strip() or None if isinstance(v, str) else v
 
 
-class IdentityIn(BaseModel):
-    """Everything an administrator can enter. Optional fields left empty are stored as empty and hidden publicly."""
+def _design_code(v):
+    return client_designs.normalise(v)
+
+
+class ContactDetails(BaseModel):
+    """Professional details shared by the administrator's client form and the public website form (same fields, same
+    validation rules)."""
 
     full_name: str = Field(min_length=2, max_length=200)
     designation: str | None = Field(None, max_length=200)
@@ -125,12 +136,23 @@ class IdentityIn(BaseModel):
     maps_url: Url = None
     about_person: str | None = Field(None, max_length=3000)
     about_company: str | None = Field(None, max_length=3000)
+    social_links: list[SocialLinkIn] = Field(default_factory=list, max_length=12)
+    card_design: str | None = Field(None, max_length=40)  # services/client_designs.py; None = Black & Gold
+
+    _strip = field_validator("full_name", "designation", "company_name", "office_address", "about_person",
+                             "about_company", "email", mode="before")(_blank_to_none)
+    _design = field_validator("card_design")(_design_code)
+
+
+class IdentityIn(ContactDetails):
+    """Everything an administrator can enter. Optional fields left empty are stored as empty and hidden publicly."""
+
     services: list[ItemIn] = Field(default_factory=list, max_length=30)
     products: list[ItemIn] = Field(default_factory=list, max_length=30)
-    social_links: list[SocialLinkIn] = Field(default_factory=list, max_length=12)
     additional_info: str | None = Field(None, max_length=3000)
     photo_asset_id: uuid.UUID | None = None
     logo_asset_id: uuid.UUID | None = None
+    brochure_asset_id: uuid.UUID | None = None
     # client's own visiting card (original PNGs) and what OCR read from it
     card_front_asset_id: uuid.UUID | None = None
     card_back_asset_id: uuid.UUID | None = None
@@ -145,9 +167,8 @@ class IdentityIn(BaseModel):
     certifications: list[CertificationIn] = Field(default_factory=list, max_length=30)
     achievements: list[AchievementIn] = Field(default_factory=list, max_length=30)
 
-    _strip = field_validator("full_name", "designation", "company_name", "office_address", "about_person",
-                             "about_company", "additional_info", "professional_summary", "email",
-                             "ocr_text", "card_qr_text", mode="before")(_blank_to_none)
+    _strip_more = field_validator("additional_info", "professional_summary", "ocr_text", "card_qr_text",
+                                  mode="before")(_blank_to_none)
 
 
 class IdentityCreate(IdentityIn):
@@ -170,6 +191,128 @@ def _row_dict(name: str, r) -> dict:
     return {f: getattr(r, f) for f in SECTION_FIELDS[name]}
 
 
+PHOTO_KIND = "client_photo"  # personal photograph uploaded through POST /admin/identities/photos (PNG or JPEG)
+PHOTO_SOURCE_KIND = "client_photo_source"  # private original kept for re-cropping (POST /admin/identities/photo-sources)
+BROCHURE_KIND = "client_brochure"  # company brochure uploaded through POST /admin/identities/brochures
+ABANDONED_PHOTO_AFTER = timedelta(hours=24)  # uploads (photos and brochures) never saved to any client
+
+
+def _brochure_ref():
+    """The brochure id frozen in a version's content (portable JSON path: MySQL JSON, SQLite JSON and PostgreSQL JSONB)."""
+    return ProfileVersion.content[("visiting", "brochure_asset_id")].as_string()
+
+
+def _referenced_photo_ids(db: Session) -> set[str]:
+    """Every photo a client uses anywhere: working copies (drafts) and ALL published or superseded versions."""
+    ids = {str(i) for i in db.scalars(select(Profile.photo_asset_id).where(Profile.photo_asset_id.is_not(None)))}
+    ids |= {str(i) for i in db.scalars(select(ProfileVersion.content["photo_asset_id"].as_string())) if i}
+    ids |= {str(i) for i in db.scalars(select(CustomerSubmission.details["photo_asset_id"].as_string())) if i}
+    return ids
+
+
+def _referenced_brochure_ids(db: Session) -> set[str]:
+    """Every brochure a client uses anywhere: working copies (drafts) and ALL published or superseded versions."""
+    ids = {str(i) for i in db.scalars(select(VisitingCardDetails.brochure_asset_id)
+                                      .where(VisitingCardDetails.brochure_asset_id.is_not(None)))}
+    ids |= {str(i) for i in db.scalars(select(_brochure_ref())) if i}
+    ids |= {str(i) for i in db.scalars(select(CustomerSubmission.details["brochure_asset_id"].as_string())) if i}
+    return ids
+
+
+def cleanup_abandoned_uploads(db: Session, p: Principal) -> int:
+    """Delete photos and brochures that were uploaded but never saved to any client (older than
+    ABANDONED_PHOTO_AFTER). A file referenced by any client's draft, published version or earlier version is never
+    touched; neither is any other kind of file (card images, logos)."""
+    cutoff = datetime.now(UTC) - ABANDONED_PHOTO_AFTER
+    old = db.scalars(select(MediaAsset).where(MediaAsset.kind.in_((PHOTO_KIND, PHOTO_SOURCE_KIND, BROCHURE_KIND)),
+                                              MediaAsset.created_at < cutoff)).all()
+    if not old:
+        return 0
+    used = _referenced_photo_ids(db) | _referenced_brochure_ids(db)
+    gone = [a for a in old if a.kind != PHOTO_SOURCE_KIND and str(a.id) not in used]
+    gone_ids = {a.id for a in gone}
+    # An original stays while any photograph cut from it stays (it is what the administrator re-crops).
+    kept_sources = {str(i) for i in db.scalars(select(MediaAsset.source_asset_id).where(
+        MediaAsset.source_asset_id.is_not(None), MediaAsset.id.not_in(gone_ids) if gone_ids else True))}
+    gone += [a for a in old if a.kind == PHOTO_SOURCE_KIND and str(a.id) not in kept_sources | used]
+    keys = [a.storage_key for a in gone]
+    for a in gone:
+        if a.kind != PHOTO_SOURCE_KIND:
+            db.delete(a)
+    db.flush()  # cut photographs first: they point at their originals
+    for a in gone:
+        if a.kind == PHOTO_SOURCE_KIND:
+            db.delete(a)
+    if gone:
+        for kind, action in ((PHOTO_KIND, "identity.photo_cleanup"), (PHOTO_SOURCE_KIND, "identity.photo_cleanup"),
+                             (BROCHURE_KIND, "identity.brochure_cleanup")):
+            n = sum(1 for a in gone if a.kind == kind)
+            if n:
+                audit(db, p.user, action, "media", None, deleted=n)
+        db.commit()
+        for k in keys:
+            storage.delete(k)
+    return len(gone)
+
+
+cleanup_abandoned_photos = cleanup_abandoned_uploads
+
+
+def _check_brochure(db: Session, prof: Profile, asset_id, p: Principal) -> None:
+    """The optional company brochure: only an uploaded brochure (`client_brochure`) is accepted, and never one that
+    belongs to another client (its working copy or any of its versions)."""
+    if not asset_id or (prof.visiting and asset_id == prof.visiting.brochure_asset_id):
+        return
+    a = db.get(MediaAsset, asset_id)
+    if not a:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "The uploaded brochure is no longer available. Please upload the brochure again.")
+    _check_asset(db, asset_id, p, prof.user_id, (BROCHURE_KIND,))
+    other = db.scalar(select(VisitingCardDetails.id).where(VisitingCardDetails.brochure_asset_id == asset_id,
+                                                           VisitingCardDetails.profile_id != prof.id).limit(1))
+    if other is None:
+        other = db.scalar(select(ProfileVersion.id).where(ProfileVersion.profile_id != prof.id,
+                                                          _brochure_ref() == str(asset_id)).limit(1))
+    if other is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "This brochure belongs to another client. Please upload the brochure again.")
+
+
+def brochure_out(db: Session, asset_id, scope: str) -> dict | None:
+    """Name, type, size and links of a brochure. `scope` is signed into the links: "public" links work only while the
+    brochure is part of a client's live published version; "admin" links (preview of a draft) only for staff."""
+    a = db.get(MediaAsset, uuid.UUID(str(asset_id))) if asset_id else None
+    if not a or a.kind != BROCHURE_KIND:
+        return None
+    url = storage.signed_url(a.id, scope=scope)
+    return {"asset_id": str(a.id), "name": a.original_name or storage.brochure_filename(None, a.mime),
+            "mime": a.mime, "bytes": a.bytes, "view_url": url, "download_url": f"{url}&dl=1"}
+
+
+def _check_photo(db: Session, prof: Profile, asset_id, p: Principal) -> None:
+    """The optional personal photograph. New uploads (`client_photo`, PNG or JPEG) are accepted; a legacy `photo`
+    asset keeps the PNG rule. A photograph that belongs to another client (its working copy or a published version)
+    is refused, so one client's photo can never be attached to someone else."""
+    if not asset_id or asset_id == prof.photo_asset_id:
+        return
+    a = db.get(MediaAsset, asset_id)
+    if not a:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "The uploaded photo is no longer available. Please upload the photo again.")
+    if a.kind == "photo":
+        _check_png(db, asset_id, p, prof.user_id, "photo")
+    else:
+        _check_asset(db, asset_id, p, prof.user_id, (PHOTO_KIND,))
+    other = db.scalar(select(Profile.id).where(Profile.photo_asset_id == asset_id, Profile.id != prof.id).limit(1))
+    if other is None:
+        other = db.scalar(select(ProfileVersion.id).where(ProfileVersion.profile_id != prof.id,
+                                                          cast(ProfileVersion.content, String).contains(str(asset_id)))
+                          .limit(1))
+    if other is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "This photograph belongs to another client. Please upload the photograph again.")
+
+
 def _check_png(db: Session, asset_id, p: Principal, prof_owner, kind: str) -> None:
     if not asset_id:
         return
@@ -180,6 +323,7 @@ def _check_png(db: Session, asset_id, p: Principal, prof_owner, kind: str) -> No
                             f"The {'photo' if kind == 'photo' else 'company logo'} must be a PNG image")
 
 
+ASSET_FIELDS = ("photo_asset_id", "logo_asset_id", "brochure_asset_id", "card_front_asset_id", "card_back_asset_id")
 CARD_KINDS = {"front": "card_front", "back": "card_back"}
 
 
@@ -237,6 +381,19 @@ def summary(db: Session, prof: Profile, scans: int | None = None) -> dict:
     }
 
 
+def submission_ref(db: Session, prof: Profile) -> dict | None:
+    """The website submission this client was created from, if any."""
+    s = db.scalar(select(CustomerSubmission).where(CustomerSubmission.profile_id == prof.id))
+    return {"id": str(s.id), "reference": s.reference, "created_at": aware(s.created_at)} if s else None
+
+
+def sync_submission(db: Session, prof: Profile) -> None:
+    """The linked submission follows the client: published while the client has a public version, approved otherwise."""
+    s = db.scalar(select(CustomerSubmission).where(CustomerSubmission.profile_id == prof.id))
+    if s:
+        s.status = SubmissionStatus.PUBLISHED if prof.published_version_id else SubmissionStatus.APPROVED
+
+
 def detail(db: Session, prof: Profile) -> dict:
     v, r = prof.visiting, prof.resume
     services = _rows(db, BusinessService, prof)
@@ -253,12 +410,16 @@ def detail(db: Session, prof: Profile) -> dict:
         "photo_asset_id": str(prof.photo_asset_id) if prof.photo_asset_id else None,
         "logo_asset_id": str(v.business_logo_asset_id) if v and v.business_logo_asset_id else None,
         "logo_url": _signed(db, v.business_logo_asset_id) if v else None,
+        "brochure_asset_id": str(v.brochure_asset_id) if v and v.brochure_asset_id else None,
+        "brochure": brochure_out(db, v.brochure_asset_id, "admin") if v else None,
         "card_front_asset_id": str(v.card_front_asset_id) if v and v.card_front_asset_id else None,
         "card_back_asset_id": str(v.card_back_asset_id) if v and v.card_back_asset_id else None,
         "card_front_url": _signed(db, v.card_front_asset_id) if v else None,
         "card_back_url": _signed(db, v.card_back_asset_id) if v else None,
         "ocr_text": v.ocr_text if v else None, "ocr_engine": v.ocr_engine if v else None,
         "ocr_at": v.ocr_at if v else None, "card_qr_text": v.card_qr_text if v else None,
+        "card_design": (v.card_design if v else None) or client_designs.DEFAULT_DESIGN,
+        "submission": submission_ref(db, prof),
         "professional_summary": r.summary if r else None,
         **{name: [_row_dict(name, x) for x in _rows(db, model, prof)] for name, (model, _) in RESUME_SECTIONS.items()},
     })
@@ -284,8 +445,9 @@ def _apply(db: Session, prof: Profile, body: IdentityIn, p: Principal) -> None:
         if extra:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                                 f"Resume details are only available on employee resumes: {', '.join(extra)}")
-    _check_png(db, body.photo_asset_id, p, prof.user_id, "photo")
+    _check_photo(db, prof, body.photo_asset_id, p)
     _check_png(db, body.logo_asset_id, p, prof.user_id, "logo")
+    _check_brochure(db, prof, body.brochure_asset_id, p)
     prof.display_name, prof.title, prof.phone, prof.email = body.full_name, body.designation, body.mobile, body.email
     prof.about, prof.additional_info, prof.photo_asset_id = body.about_person, body.additional_info, body.photo_asset_id
     if not prof.visiting:
@@ -294,6 +456,8 @@ def _apply(db: Session, prof: Profile, body: IdentityIn, p: Principal) -> None:
     v.business_name, v.business_description, v.business_logo_asset_id = (body.company_name, body.about_company,
                                                                           body.logo_asset_id)
     v.whatsapp, v.website, v.address, v.maps_url = body.whatsapp, body.website, body.office_address, body.maps_url
+    v.brochure_asset_id = body.brochure_asset_id
+    v.card_design = body.card_design
     _check_card(db, body.card_front_asset_id, "card_front")
     _check_card(db, body.card_back_asset_id, "card_back")
     v.card_front_asset_id, v.card_back_asset_id = body.card_front_asset_id, body.card_back_asset_id
@@ -342,7 +506,13 @@ def decode_png(data: bytes) -> list[str]:
 
 
 # ------------------------------------------------------------------ endpoints
-@router.post("/card-images", status_code=201)
+def require_card_upload() -> None:
+    """Card upload + OCR is retired (CARD_UPLOAD_ENABLED, default off): its endpoints answer 404 like any unknown path."""
+    if not get_settings().card_upload_enabled:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
+
+
+@router.post("/card-images", status_code=201, dependencies=[Depends(require_card_upload)])
 async def upload_card_image(side: Literal["front", "back"] = Form(...), file: UploadFile = File(...),
                             p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
     """A client's visiting card (front or back) as PNG. The real format is checked and the file is stored exactly as
@@ -374,12 +544,210 @@ async def upload_card_image(side: Literal["front", "back"] = Form(...), file: Up
     return asset_out(a)
 
 
+@router.post("/photos", status_code=201)
+async def upload_photo(file: UploadFile = File(...), p: Principal = Depends(require_admin),
+                       db: Session = Depends(get_db)):
+    """A client's optional personal photograph for the public digital profile (never printed on the physical card).
+    PNG or JPG/JPEG up to MAX_UPLOAD_MB, checked by content, scaled down and stored without metadata
+    (`storage.process_profile_photo`). Nothing is attached to a client until the client is saved, and nothing is
+    public until the client is published."""
+    cleanup_abandoned_uploads(db, p)
+    db.commit()  # no connection is held while the photo waits for / runs under HEAVY_WORK
+    limit = get_settings().max_upload_mb * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            f"The photograph is larger than {get_settings().max_upload_mb} MB. Please choose a "
+                            "smaller file.")
+    if not data:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The file is empty")
+    try:
+        verdict = storage.scan(data)
+        if verdict == "infected":
+            audit(db, p.user, "media.infected", "media", None, kind=PHOTO_KIND)
+            db.commit()
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "File rejected by malware scan")
+        out, mime, width, height = await run_in_threadpool(storage.process_profile_photo, data)
+    except storage.ScannerUnavailable as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from e
+    except storage.InvalidUpload as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
+    ext = "png" if mime == "image/png" else "jpg"
+    key = storage.save_bytes(storage.new_key(f"media/{PHOTO_KIND}", ext), out, mime)
+    a = MediaAsset(owner_id=p.id, kind=PHOTO_KIND, storage_key=key, mime=mime, bytes=len(out), width=width,
+                   height=height, scan_status=verdict, original_name=(file.filename or "")[:255] or None)
+    db.add(a)
+    audit(db, p.user, "identity.photo_upload", "media", None)
+    db.commit()
+    return asset_out(a)
+
+
+@router.post("/photo-sources", status_code=201)
+async def upload_photo_source(file: UploadFile = File(...), p: Principal = Depends(require_admin),
+                              db: Session = Depends(get_db)):
+    """Step 1 of adding a photograph: the original is checked like any photograph (content type, size, malware),
+    stored privately without metadata (longest side <= PHOTO_SOURCE_MAX_SIDE) and shown to the administrator in the
+    crop editor. It is never public and never attached to a client: only the cropped photograph made from it in
+    step 2 (POST /photos/crop) is. Kept so the photograph can be repositioned later."""
+    cleanup_abandoned_uploads(db, p)
+    db.commit()
+    limit = get_settings().max_upload_mb * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            f"The photograph is larger than {get_settings().max_upload_mb} MB. Please choose a "
+                            "smaller file.")
+    if not data:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The file is empty")
+    try:
+        verdict = storage.scan(data)
+        if verdict == "infected":
+            audit(db, p.user, "media.infected", "media", None, kind=PHOTO_SOURCE_KIND)
+            db.commit()
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "File rejected by malware scan")
+        out, mime, width, height = await run_in_threadpool(storage.process_profile_photo, data,
+                                                           storage.PHOTO_SOURCE_MAX_SIDE)
+    except storage.ScannerUnavailable as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from e
+    except storage.InvalidUpload as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
+    del data
+    ext = "png" if mime == "image/png" else "jpg"
+    key = storage.save_bytes(storage.new_key(f"media/{PHOTO_SOURCE_KIND}", ext), out, mime)
+    a = MediaAsset(owner_id=p.id, kind=PHOTO_SOURCE_KIND, storage_key=key, mime=mime, bytes=len(out), width=width,
+                   height=height, scan_status=verdict, original_name=(file.filename or "")[:255] or None)
+    db.add(a)
+    audit(db, p.user, "identity.photo_source_upload", "media", None)
+    db.commit()
+    return asset_out(a)
+
+
+class PhotoCropIn(BaseModel):
+    source_asset_id: uuid.UUID
+    x: float = Field(allow_inf_nan=False)
+    y: float = Field(allow_inf_nan=False)
+    size: float = Field(gt=0, allow_inf_nan=False)
+
+
+@router.post("/photos/crop", status_code=201)
+async def crop_photo(body: PhotoCropIn, p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
+    """Step 2: make the published photograph from the square the administrator chose in the crop editor. The
+    original is unchanged; the result is a new `client_photo` (attached to the client when the client is saved)
+    that remembers its original and the square, so it can be repositioned later. A photograph saved before cropping
+    existed can be its own original."""
+    src = db.get(MediaAsset, body.source_asset_id)
+    if not src or src.kind not in (PHOTO_SOURCE_KIND, PHOTO_KIND) or not src.width or not src.height:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "The original photograph is no longer available. Please upload it again.")
+    w, h = src.width, src.height
+    if body.size < 16 or body.size > 4 * max(w, h) or body.x >= w or body.y >= h or body.x + body.size <= 0 \
+            or body.y + body.size <= 0:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The chosen area is outside the photograph")
+    data, key_src, src_id = storage.read_bytes(src.storage_key), src.storage_key, src.id
+    db.commit()  # no connection is held during the crop
+    out, mime, width, height = await run_in_threadpool(storage.crop_profile_photo, data, body.x, body.y, body.size)
+    del data
+    ext = "png" if mime == "image/png" else "jpg"
+    key = storage.save_bytes(storage.new_key(f"media/{PHOTO_KIND}", ext), out, mime)
+    crop = {"x": round(body.x, 2), "y": round(body.y, 2), "size": round(body.size, 2)}
+    a = MediaAsset(owner_id=p.id, kind=PHOTO_KIND, storage_key=key, mime=mime, bytes=len(out), width=width,
+                   height=height, scan_status="clean", source_asset_id=src_id, crop=crop)
+    db.add(a)
+    audit(db, p.user, "identity.photo_crop", "media", None)
+    db.commit()
+    del key_src
+    return {**asset_out(a), "crop": crop, "source_asset_id": str(src_id)}
+
+
+@router.get("/photos/{asset_id}/source")
+def photo_source(asset_id: uuid.UUID, p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
+    """What the crop editor opens to reposition a saved photograph: its original and the square chosen last time.
+    A photograph saved before cropping existed is the whole photograph as uploaded, so it is its own original."""
+    a = db.get(MediaAsset, asset_id)
+    if not a or a.kind != PHOTO_KIND:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Photograph not found")
+    if a.crop is None:
+        return {"source": asset_out(a), "crop": None, "original_available": True}
+    src = db.get(MediaAsset, a.source_asset_id) if a.source_asset_id else None
+    if not src:
+        return {"source": None, "crop": a.crop, "original_available": False,
+                "detail": "The original of this photograph is no longer stored. Upload the original photograph "
+                          "again to reposition it."}
+    return {"source": asset_out(src), "crop": a.crop, "original_available": True}
+
+
+def _same_brochure(db: Session, identity_id: uuid.UUID, data: bytes) -> MediaAsset | None:
+    """A brochure with exactly these bytes that this client already uses (working copy or any version): re-uploading
+    it reuses the stored file instead of keeping a second copy. Only this client's own files are considered."""
+    prof = db.get(Profile, identity_id)
+    if not prof:
+        return None
+    ids = {prof.visiting.brochure_asset_id} if prof.visiting and prof.visiting.brochure_asset_id else set()
+    ids |= {uuid.UUID(i) for i in db.scalars(select(_brochure_ref()).where(ProfileVersion.profile_id == prof.id))
+            if i}
+    for i in ids:
+        a = db.get(MediaAsset, i)
+        if a and a.kind == BROCHURE_KIND and a.bytes == len(data) and storage.read_bytes(a.storage_key) == data:
+            return a
+    return None
+
+
+@router.get("/upload-limits")
+def upload_limits(p: Principal = Depends(require_admin)):
+    """File limits the admin forms show and pre-check (the server enforces them again on upload)."""
+    s = get_settings()
+    return {"photo_max_mb": s.max_upload_mb, "brochure_max_mb": s.brochure_max_mb,
+            "brochure_types": ["application/pdf", "image/png", "image/jpeg"]}
+
+
+@router.post("/brochures", status_code=201)
+async def upload_brochure(file: UploadFile = File(...), identity_id: uuid.UUID | None = Form(None),
+                          p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
+    """A client's optional company brochure (PDF, PNG, JPG/JPEG up to BROCHURE_MAX_MB) for the public digital profile;
+    never printed on the physical card. Checked by content (`storage.validate_brochure`) and stored exactly as
+    uploaded: no compression, conversion or recolouring. Nothing is attached to a client until the client is saved,
+    and nothing is public until the client is published. `identity_id` (optional) lets an identical re-upload for the
+    same client reuse the file already stored."""
+    cleanup_abandoned_uploads(db, p)
+    db.commit()  # no connection is held while the brochure waits for / runs under HEAVY_WORK
+    mb = get_settings().brochure_max_mb
+    data = await file.read(mb * 1024 * 1024 + 1)
+    if len(data) > mb * 1024 * 1024:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            f"The brochure is larger than {mb} MB. Please upload a smaller file.")
+    if not data:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The file is empty")
+    try:
+        verdict = storage.scan(data)
+        if verdict == "infected":
+            audit(db, p.user, "media.infected", "media", None, kind=BROCHURE_KIND)
+            db.commit()
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "File rejected by malware scan")
+        mime, width, height, pages = await run_in_threadpool(storage.validate_brochure, data)
+    except storage.ScannerUnavailable as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from e
+    except storage.InvalidUpload as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
+    a = _same_brochure(db, identity_id, data) if identity_id else None
+    reused = a is not None
+    if not a:
+        key = storage.save_bytes(storage.new_key(f"media/{BROCHURE_KIND}", storage.BROCHURE_EXT[mime]), data, mime)
+        a = MediaAsset(owner_id=p.id, kind=BROCHURE_KIND, storage_key=key, mime=mime, bytes=len(data), width=width,
+                       height=height, scan_status=verdict,
+                       original_name=storage.brochure_filename(file.filename, mime))
+        db.add(a)
+        audit(db, p.user, "identity.brochure_upload", "media", None, mime=mime, bytes=len(data))
+        db.commit()
+    del data
+    return {**brochure_out(db, a.id, "admin"), "pages": pages, "reused": reused}
+
+
 class ExtractIn(BaseModel):
     front_asset_id: uuid.UUID
     back_asset_id: uuid.UUID | None = None
 
 
-@router.post("/extract")
+@router.post("/extract", dependencies=[Depends(require_card_upload)])
 def extract(body: ExtractIn, p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
     """Read the uploaded card with OCR and suggest details for review. Nothing is saved here. If OCR cannot run, the
     answer says so (ok=false) and the administrator enters the details manually."""
@@ -387,6 +755,7 @@ def extract(body: ExtractIn, p: Principal = Depends(require_admin), db: Session 
     _check_card(db, body.back_asset_id, "card_back")
     front = storage.read_bytes(db.get(MediaAsset, body.front_asset_id).storage_key)
     back = storage.read_bytes(db.get(MediaAsset, body.back_asset_id).storage_key) if body.back_asset_id else None
+    db.commit()  # hand the database connection back while OCR runs (or waits its turn for HEAVY_WORK)
     try:
         out = ocr.extract(front, back)
     except ocr.OCRUnavailable as e:
@@ -414,6 +783,8 @@ def stats(p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
     return {"visiting": counts["visiting"], "resume": counts["resume"], "scans_30d": scans_30d,
             "qr_codes": db.scalar(select(func.count(QRCode.id)).where(QRCode.status == QRStatus.ACTIVE)) or 0,
             "recent": [summary(db, x) for x in recent],
+            "submissions_new": db.scalar(select(func.count(CustomerSubmission.id))
+                                         .where(CustomerSubmission.status == SubmissionStatus.NEW)) or 0,
             "public_web_url": get_settings().public_web_url,
             "qr_warning": qrsvc.url_problem(qrsvc.resolver_url("x"))}
 
@@ -446,6 +817,14 @@ def list_identities(type_: Literal["visiting", "resume"] | None = Query(None, al
 
 @router.post("", status_code=201)
 def create_identity(body: IdentityCreate, p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
+    prof = new_identity(db, body, p)
+    db.commit()
+    db.refresh(prof)
+    return detail(db, prof)
+
+
+def new_identity(db: Session, body: IdentityCreate, p: Principal) -> Profile:
+    """Create a client record with its permanent QR identity (caller commits)."""
     prof = Profile(user_id=p.id, type=body.type, slug=_unique_slug(db, body.full_name), display_name=body.full_name,
                    theme="signature", visibility=Visibility.PUBLIC, status=ReviewStatus.DRAFT)
     db.add(prof)
@@ -453,9 +832,7 @@ def create_identity(body: IdentityCreate, p: Principal = Depends(require_admin),
     _apply(db, prof, body, p)
     ensure_qr(db, prof)  # the QR identity exists from the start and never changes
     audit(db, p.user, "identity.create", "profile", prof.id, type=body.type)
-    db.commit()
-    db.refresh(prof)
-    return detail(db, prof)
+    return prof
 
 
 @router.get("/{identity_id}")
@@ -484,7 +861,8 @@ def preview(identity_id: uuid.UUID, p: Principal = Depends(require_admin), db: S
     return {"result": "ok", "slug": prof.slug, "type": prof.type, "visibility": prof.visibility, "noindex": True,
             "content": content, "photo_url": _signed(db, prof.photo_asset_id),
             "cover_url": _signed(db, prof.cover_asset_id), "logo_url": _signed(db, v.get("business_logo_asset_id")),
-            "gallery": [], "has_resume_file": False, "page_url": qrsvc.profile_page_url(prof.slug),
+            "brochure": brochure_out(db, v.get("brochure_asset_id"), "admin"), "gallery": [],
+            "has_resume_file": False, "page_url": qrsvc.profile_page_url(prof.slug),
             "published_at": prof.published_at, "preview": True}
 
 
@@ -492,6 +870,16 @@ def preview(identity_id: uuid.UUID, p: Principal = Depends(require_admin), db: S
 def publish(identity_id: uuid.UUID, p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
     """Freeze the current details as a new immutable version and make it the public one."""
     prof = _load(db, identity_id)
+    publish_identity(db, prof, p)
+    db.commit()
+    db.refresh(prof)
+    return detail(db, prof)
+
+
+def publish_identity(db: Session, prof: Profile, p: Principal) -> None:
+    """Publish the current details (caller commits). The row lock makes simultaneous clicks take turns, so version
+    numbers never collide; the QR code is created once and only ever reused."""
+    db.execute(select(Profile.id).where(Profile.id == prof.id).with_for_update())
     if prof.visibility == Visibility.DISABLED:
         raise HTTPException(status.HTTP_409_CONFLICT, "Reactivate the profile before publishing it")
     if get_settings().is_production and (problem := qrsvc.url_problem(qrsvc.resolver_url("x"))):
@@ -506,10 +894,8 @@ def publish(identity_id: uuid.UUID, p: Principal = Depends(require_admin), db: S
     q = ensure_qr(db, prof)
     if q.status == QRStatus.DISABLED:
         q.status = QRStatus.ACTIVE
+    sync_submission(db, prof)
     audit(db, p.user, "identity.publish", "profile", prof.id, version=v.version_number)
-    db.commit()
-    db.refresh(prof)
-    return detail(db, prof)
 
 
 @router.post("/{identity_id}/unpublish")
@@ -517,6 +903,7 @@ def unpublish(identity_id: uuid.UUID, p: Principal = Depends(require_admin), db:
     """Take the public page offline. Details and the QR identity are kept; publishing again restores both."""
     prof = _load(db, identity_id)
     prof.published_version_id, prof.status = None, ReviewStatus.DRAFT
+    sync_submission(db, prof)
     audit(db, p.user, "identity.unpublish", "profile", prof.id)
     db.commit()
     db.refresh(prof)
@@ -544,6 +931,46 @@ def activate(identity_id: uuid.UUID, p: Principal = Depends(require_admin), db: 
     return detail(db, prof)
 
 
+def _own_brochures(db: Session, prof: Profile) -> list[MediaAsset]:
+    """Brochures used by this client's working copy or any of its versions and by no other client: deleted with the
+    client; never deleted on replace/remove (a published version may still offer them)."""
+    ids = {prof.visiting.brochure_asset_id} if prof.visiting and prof.visiting.brochure_asset_id else set()
+    ids |= {uuid.UUID(i) for i in db.scalars(select(_brochure_ref()).where(ProfileVersion.profile_id == prof.id))
+            if i}
+    out = []
+    for i in ids:
+        a = db.get(MediaAsset, i)
+        if not a or a.kind != BROCHURE_KIND:
+            continue
+        shared = db.scalar(select(VisitingCardDetails.id).where(VisitingCardDetails.brochure_asset_id == i,
+                                                                VisitingCardDetails.profile_id != prof.id).limit(1)) or \
+            db.scalar(select(ProfileVersion.id).where(ProfileVersion.profile_id != prof.id,
+                                                      _brochure_ref() == str(i)).limit(1))
+        if shared is None:
+            out.append(a)
+    return out
+
+
+def _own_photos(db: Session, prof: Profile) -> list[MediaAsset]:
+    """Personal photographs (`client_photo`) used by this client's working copy or any of its versions and by no other
+    client. Deleted with the client; never deleted on replace/remove (the published version may still show them)."""
+    ids = {prof.photo_asset_id} if prof.photo_asset_id else set()
+    for content in db.scalars(select(ProfileVersion.content).where(ProfileVersion.profile_id == prof.id)):
+        if content.get("photo_asset_id"):
+            ids.add(uuid.UUID(str(content["photo_asset_id"])))
+    out = []
+    for i in ids:
+        a = db.get(MediaAsset, i)
+        if not a or a.kind != PHOTO_KIND:
+            continue
+        shared = db.scalar(select(Profile.id).where(Profile.photo_asset_id == i, Profile.id != prof.id).limit(1)) or \
+            db.scalar(select(ProfileVersion.id).where(ProfileVersion.profile_id != prof.id,
+                                                      cast(ProfileVersion.content, String).contains(str(i))).limit(1))
+        if shared is None:
+            out.append(a)
+    return out
+
+
 @router.delete("/{identity_id}", status_code=204)
 def delete_identity(identity_id: uuid.UUID, p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
     """Permanent. Its QR code stops resolving. Profiles that printed cards point to must be deactivated instead."""
@@ -554,14 +981,31 @@ def delete_identity(identity_id: uuid.UUID, p: Principal = Depends(require_admin
     audit(db, p.user, "identity.delete", "profile", prof.id, name=prof.display_name, type=prof.type)
     v = prof.visiting
     card_assets = [db.get(MediaAsset, a) for a in ((v.card_front_asset_id, v.card_back_asset_id) if v else ()) if a]
+    own_photos = _own_photos(db, prof)
+    photo_assets = own_photos + _own_brochures(db, prof)
+    gone_ids = {a.id for a in own_photos}
+    sources = []
+    for sid in {a.source_asset_id for a in own_photos if a.source_asset_id}:
+        s = db.get(MediaAsset, sid)
+        if s and s.kind == PHOTO_SOURCE_KIND and db.scalar(select(MediaAsset.id).where(
+                MediaAsset.source_asset_id == sid, MediaAsset.id.not_in(gone_ids)).limit(1)) is None:
+            sources.append(s)
     prof.published_version_id = None
+    # The submission it came from is kept and goes back to review (explicitly: the foreign key also clears itself).
+    if sub := db.scalar(select(CustomerSubmission).where(CustomerSubmission.profile_id == prof.id)):
+        sub.profile_id, sub.status = None, SubmissionStatus.UNDER_REVIEW
+        sub.details = {**sub.details, **dict.fromkeys(ASSET_FIELDS)}  # its files are deleted with the client
     db.flush()
     db.delete(prof)
     keys = []
-    for a in card_assets:  # the client's card images belong to this record only
+    for a in card_assets + photo_assets:  # card images, personal photos and brochures belong to this record only
         if a:
             keys.append(a.storage_key)
             db.delete(a)
+    db.flush()  # the photographs go before the originals they were cut from
+    for a in sources:
+        keys.append(a.storage_key)
+        db.delete(a)
     db.commit()
     for k in keys:
         storage.delete(k)
@@ -624,10 +1068,24 @@ def card_file(identity_id: uuid.UUID, kind: Literal["png_front", "png_back", "pr
 CARD_DPI = 300
 
 
+def published_design(db: Session, prof: Profile) -> str | None:
+    content = db.get(ProfileVersion, prof.published_version_id).content
+    return (content.get("visiting") or {}).get("card_design")
+
+
+def _card_spec(db: Session, code: str | None) -> dict:
+    """The installed template of a chosen design; the approved default card is fixed in code."""
+    if code is None:
+        return client_designs.design_spec(None)
+    t = db.scalar(select(CardTemplate).where(CardTemplate.code == code, CardTemplate.type == client_designs.DESIGN_TYPE))
+    return t.current_version.spec if t and t.current_version else client_designs.design_spec(code)
+
+
 def _visiting_card(db: Session, identity_id: uuid.UUID) -> tuple[Profile, dict, bytes, bytes]:
     """Front and back PNGs of the client's physical card (CR80 85.60 x 53.98 mm, landscape, 300 DPI) built from the
-    PUBLISHED details with `template_specs.CLIENT_CARD_SPEC`: gold name/designation/company on black, the client's own
-    Sofzenix QR (`/q/{token}`, never the QR printed on the uploaded card) centred on the back. No branding added."""
+    PUBLISHED details with the published card design (`services/client_designs.py`; the approved Black & Gold card
+    unless another was chosen): name/designation/company on the front, the client's own Sofzenix QR (`/q/{token}`,
+    never the QR printed on the uploaded card) centred on the back."""
     prof = _load(db, identity_id)
     if prof.type != "visiting":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
@@ -636,7 +1094,7 @@ def _visiting_card(db: Session, identity_id: uuid.UUID) -> tuple[Profile, dict, 
     q = cards.default_qr(db, prof)
     if not q:
         raise HTTPException(status.HTTP_409_CONFLICT, "This client has no active QR code")
-    layout = cards.build_layout_for(db, prof, template_specs.CLIENT_CARD_SPEC, {}, q, use_published=True)
+    layout = cards.build_layout_for(db, prof, _card_spec(db, published_design(db, prof)), {}, q, use_published=True)
     pdf = pdfsvc.render_card(layout, cards.loader_for(db, layout), bleed=False, title=f"{prof.display_name} - visiting card")
     front, back = pdfsvc.render_png(pdf, CARD_DPI)
     return prof, layout, front, back
@@ -684,7 +1142,9 @@ def visiting_card_check(identity_id: uuid.UUID, p: Principal = Depends(require_a
     decoded = decode_png(back)
     placed = {n: [e["type"] for e in layout[n]["elements"] if e["type"] != "rect"] for n in ("front", "back")}
     host = qrsvc.url_problem(expected)  # reported once, under qr.warning
+    code = published_design(db, prof)
     return {"size_mm": [85.6, 53.98], "dpi": CARD_DPI, "sides": sides,
+            "design": {"code": code or client_designs.DEFAULT_DESIGN, "name": client_designs.design_name(code)},
             "warnings": [w for w in layout.get("warnings", []) if not (host and w.startswith(host))],
             "front_text": [e["text"] for e in layout["front"]["elements"] if e["type"] == "text"],
             "front_text_sizes_pt": [e["size"] for e in layout["front"]["elements"] if e["type"] == "text"],

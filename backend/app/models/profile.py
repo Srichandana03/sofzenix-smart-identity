@@ -3,7 +3,6 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
-    DateTime,
     ForeignKey,
     Index,
     Integer,
@@ -14,7 +13,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, JSONType, ReviewStatus, Timestamps, UUIDPk, Visibility, utcnow
+from app.models.base import Base, JSONType, ReviewStatus, Timestamps, UTCDateTime, UUIDPk, Visibility, utcnow
 
 # Privacy field groups the owner can control (FR-05).
 PRIVACY_FIELDS = (
@@ -48,7 +47,7 @@ class Profile(UUIDPk, Timestamps, Base):
     status: Mapped[str] = mapped_column(String(20), default=ReviewStatus.DRAFT, index=True)
     published_version_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("profile_versions.id", ondelete="SET NULL", use_alter=True))
-    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
     visiting: Mapped["VisitingCardDetails | None"] = relationship(cascade="all, delete-orphan", uselist=False,
                                                                  lazy="selectin")
@@ -82,8 +81,13 @@ class VisitingCardDetails(UUIDPk, Base):
         Uuid, ForeignKey("media_assets.id", ondelete="SET NULL"))
     ocr_text: Mapped[str | None] = mapped_column(Text)
     ocr_engine: Mapped[str | None] = mapped_column(String(80))
-    ocr_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ocr_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     card_qr_text: Mapped[str | None] = mapped_column(Text)  # QR content found ON the uploaded card (review only)
+    # Optional company brochure (PDF/PNG/JPEG, stored byte-for-byte): digital profile only, never on the physical card.
+    brochure_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("media_assets.id", ondelete="SET NULL"))
+    # Design of the physical card (services/client_designs.py). NULL = the approved Black & Gold card.
+    card_design: Mapped[str | None] = mapped_column(String(40))
 
 
 class ResumeDetails(UUIDPk, Base):
@@ -191,7 +195,7 @@ class ProfileVersion(UUIDPk, Base):
     version_number: Mapped[int] = mapped_column(Integer)
     content: Mapped[dict] = mapped_column(JSONType)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class ProfileReview(UUIDPk, Base):
@@ -202,7 +206,7 @@ class ProfileReview(UUIDPk, Base):
     reviewer_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
     decision: Mapped[str] = mapped_column(String(24))  # approved|changes_requested|rejected|suspended
     remarks: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class ProfilePrivacy(UUIDPk, Base):
@@ -221,10 +225,10 @@ class ProfileAccessGrant(UUIDPk, Base):
     viewer_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True)
     token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)  # share links
     label: Mapped[str | None] = mapped_column(String(120))
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class ProfileAccessRequest(UUIDPk, Base):
@@ -234,8 +238,8 @@ class ProfileAccessRequest(UUIDPk, Base):
     requester_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True)
     message: Mapped[str | None] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(16), default="pending")  # pending|approved|denied|cancelled
-    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class ProfileEvent(UUIDPk, Base):
@@ -249,4 +253,4 @@ class ProfileEvent(UUIDPk, Base):
     source: Mapped[str | None] = mapped_column(String(16))  # qr|link|share
     detail: Mapped[str | None] = mapped_column(String(40))  # e.g. phone|email|whatsapp
     session_hash: Mapped[str | None] = mapped_column(String(64))
-    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)

@@ -2,7 +2,7 @@
 # Local integration stack (Docker). Run from anywhere: sh deploy/integration/it.sh <command>
 #   up        generate local secrets if missing, build images, start everything, wait until healthy
 #   status    containers and health
-#   test      PostgreSQL migration round trip + full backend suite on PostgreSQL + live-service integration tests
+#   test      MySQL migration round trip + full backend suite on MySQL + live-service integration tests
 #   e2e       Playwright against http://localhost:${IT_HTTP_PORT} (needs `npm install` in frontend/)
 #   backup    run one backup now and restore it into a scratch database (restore drill)
 #   logs [s]  follow logs
@@ -26,12 +26,12 @@ case "${1:-}" in
   test)
     dc run --rm -T tests sh -c '
       set -e
-      echo "== PostgreSQL migrations: upgrade, downgrade base, re-upgrade, drift check (scratch database)"
+      echo "== MySQL migrations: upgrade, downgrade base, re-upgrade, drift check (scratch database)"
       DATABASE_URL=$MIGRATIONS_DATABASE_URL alembic upgrade head
       DATABASE_URL=$MIGRATIONS_DATABASE_URL alembic downgrade base
       DATABASE_URL=$MIGRATIONS_DATABASE_URL alembic upgrade head
       DATABASE_URL=$MIGRATIONS_DATABASE_URL alembic check
-      echo "== Backend suite on PostgreSQL (REQUIRE_TEST_DIALECT=postgresql: fails if it is not)"
+      echo "== Backend suite on MySQL (REQUIRE_TEST_DIALECT=mysql: fails if it is not)"
       python -m pytest -q --ignore=tests/integration
       echo "== Live local services: ClamAV, Mailpit SMTP, SeaweedFS S3"
       python -m pytest -q tests/integration'

@@ -3,8 +3,9 @@ import os
 import tempfile
 from datetime import UTC, datetime
 
-# SQLite in-memory by default. Set TEST_DATABASE_URL=postgresql+psycopg://... to run the same suite on a
-# disposable PostgreSQL database (every test drops and recreates all tables: never point it at real data).
+# SQLite in-memory by default. Set TEST_DATABASE_URL=mysql+pymysql://... (or postgresql+psycopg://...) to run the
+# same suite on a disposable MySQL/PostgreSQL database. Every test starts from empty tables (MySQL: tables are created
+# once, then emptied before each test; others: dropped and recreated). Never point it at real data.
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "sqlite://")
 os.environ["APP_ENV"] = "test"
 os.environ["PAYMENT_PROVIDER"] = "mock"
@@ -15,6 +16,7 @@ os.environ["PUBLIC_WEB_URL"] = "https://id.sofzenix.test"
 # switches them off and checks the revised, staff-managed application.
 os.environ["COMMERCE_ENABLED"] = "true"
 os.environ["PUBLIC_SIGNUP_ENABLED"] = "true"
+os.environ["CARD_UPLOAD_ENABLED"] = "true"  # retired feature; its tests keep covering the code behind the flag
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -44,8 +46,10 @@ API = "/api/v1"
 def _db_banner() -> str:
     from sqlalchemy import text
     with engine.connect() as c:
-        version = c.execute(text("SELECT version()")).scalar() if engine.dialect.name == "postgresql" \
-            else "SQLite " + c.execute(text("SELECT sqlite_version()")).scalar()
+        if engine.dialect.name == "sqlite":
+            version = "SQLite " + c.execute(text("SELECT sqlite_version()")).scalar()
+        else:
+            version = c.execute(text("SELECT version()")).scalar()
     return f"database: {engine.dialect.name} ({engine.url.render_as_string(hide_password=True)}) - {version}"
 
 
@@ -54,17 +58,39 @@ def pytest_report_header(config):
 
 
 def pytest_sessionstart(session):
-    """REQUIRE_TEST_DIALECT=postgresql makes a PostgreSQL run fail loudly instead of silently using SQLite."""
+    """REQUIRE_TEST_DIALECT=mysql (or postgresql) makes a server run fail loudly instead of silently using SQLite."""
     want = os.environ.get("REQUIRE_TEST_DIALECT")
     if want and engine.dialect.name != want:
         raise pytest.UsageError(f"REQUIRE_TEST_DIALECT={want} but the test engine is {engine.dialect.name} "
                                 f"(set TEST_DATABASE_URL)")
 
 
+_mysql_schema_ready = False
+
+
+def _empty_schema() -> None:
+    """Every test starts from empty tables. MySQL commits each DDL statement on its own, so recreating 52 tables per
+    test would take hours: the tables are created once per run and then emptied (same starting state)."""
+    global _mysql_schema_ready
+    if engine.dialect.name != "mysql":
+        Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+        return
+    if not _mysql_schema_ready:
+        Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+        _mysql_schema_ready = True
+        return
+    with engine.begin() as c:
+        c.exec_driver_sql("SET FOREIGN_KEY_CHECKS=0")
+        for table in reversed(Base.metadata.sorted_tables):
+            c.execute(table.delete())
+        c.exec_driver_sql("SET FOREIGN_KEY_CHECKS=1")
+
+
 @pytest.fixture(autouse=True)
 def _db():
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    _empty_schema()
     with SessionLocal() as db:
         sync_templates(db)
         for pr in PRODUCTS:

@@ -3,7 +3,7 @@ import uuid
 from sqlalchemy import ForeignKey, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, Timestamps, UUIDPk
+from app.models.base import Base, JSONType, Timestamps, UUIDPk
 
 
 class MediaAsset(UUIDPk, Timestamps, Base):
@@ -23,3 +23,8 @@ class MediaAsset(UUIDPk, Timestamps, Base):
     access_level: Mapped[str] = mapped_column(String(16), default="private")  # private|internal
     scan_status: Mapped[str] = mapped_column(String(16), default="pending")  # clean|infected|skipped|pending
     original_name: Mapped[str | None] = mapped_column(String(255))
+    # A client photograph cropped by the administrator (SRS F-17): the private original it was cut from and the chosen
+    # square {"x", "y", "size"} in the original's pixels (it may reach past the edges: that area is transparent).
+    source_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True))
+    crop: Mapped[dict | None] = mapped_column(JSONType)

@@ -1,8 +1,8 @@
 """Final client scope: a single administrator uploads clients' visiting cards (PNG), real OCR suggests the details,
 the administrator reviews and saves them, and every client gets a stable Sofzenix link and QR code.
 
-OCR tests run the real engine (RapidOCR / PP-OCRv5) on the client's reference card photographs and on generated
-sample cards; nothing is mocked except where a test checks the manual-entry fallback.
+OCR tests run the real engine (RapidOCR / PP-OCRv5) on generated, fictional sample cards (scripts/sample_cards.py);
+nothing is mocked except where a test checks the manual-entry fallback.
 """
 import hashlib
 import io

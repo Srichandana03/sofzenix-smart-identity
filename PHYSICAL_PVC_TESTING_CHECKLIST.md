@@ -19,7 +19,7 @@ modules on black. The physical test below must confirm the phones your clients u
 
 ## Before printing
 
-- [ ] The website runs on the permanent `https://` domain (`docs/HOSTINGER_DEPLOYMENT.md`), and the card preview
+- [ ] The website runs on the permanent `https://` domain (`docs/PRODUCTION_DEPLOYMENT.md`), and the card preview
       says the QR on the back decodes to `https://<your domain>/q/…`.
 - [ ] The client's details are published (the card is made from the published details).
 - [ ] Card files made on a local or test address are deleted and downloaded again.

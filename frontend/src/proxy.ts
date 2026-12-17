@@ -8,7 +8,7 @@ import { NextResponse, type NextRequest } from "next/server";
 const SIGNUP = ["/register", "/invite"];
 /** Earlier admin addresses and their single-administrator equivalents. */
 const MOVED: Record<string, string> = {
-  "/admin/cards": "/admin/clients", "/admin/cards/new": "/admin/upload",
+  "/admin/cards": "/admin/clients", "/admin/cards/new": "/admin/clients/new", "/admin/upload": "/admin/clients/new",
   "/admin/account": "/admin/settings", "/admin/company": "/admin/settings",
 };
 

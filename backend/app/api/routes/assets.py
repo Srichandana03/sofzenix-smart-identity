@@ -76,20 +76,62 @@ def media_url(asset_id: uuid.UUID, p: Principal = Depends(get_principal), db: Se
     return {"url": storage.signed_url(a.id, a.storage_key, a.mime)}
 
 
+def _brochure_is_live(db: Session, asset_id: uuid.UUID) -> bool:
+    """The brochure is part of the PUBLISHED version of a client whose profile is switched on."""
+    from sqlalchemy import select
+
+    from app.models import Profile, ProfileVersion, Visibility
+
+    ref = ProfileVersion.content[("visiting", "brochure_asset_id")].as_string()
+    return db.scalar(select(Profile.id).join(ProfileVersion, ProfileVersion.id == Profile.published_version_id)
+                     .where(Profile.visibility != Visibility.DISABLED, ref == str(asset_id)).limit(1)) is not None
+
+
 @router.get("/media/{asset_id}")
-def media(asset_id: uuid.UUID, exp: int = Query(...), sig: str = Query(...), db: Session = Depends(get_db)):
-    """Serve bytes for a valid, unexpired signature (local storage backend)."""
-    if not storage.verify_signature(str(asset_id), exp, sig):
+def media(asset_id: uuid.UUID, exp: int = Query(...), sig: str = Query(...),
+          scope: Literal["public", "admin"] | None = None, dl: bool = False, db: Session = Depends(get_db)):
+    """Serve bytes for a valid, unexpired signature (local storage backend).
+
+    Company brochures are only served through scoped links: "admin" (staff preview, issued only to administrators)
+    or "public" (issued by the public profile), and a public link is refused as soon as the brochure is no longer in
+    the client's live published version (replaced, removed, unpublished or switched off). They are sent byte-for-byte
+    with their real type, inline to view (`dl=1`: as a download) under a sanitised file name. Scripts in a viewed PDF
+    were refused at upload, and the API's Content-Security-Policy applies (no framing; images also sandboxed)."""
+    if not storage.verify_signature(str(asset_id), exp, sig, scope):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Link expired or invalid")
     a = db.get(MediaAsset, asset_id)
-    if not a or not storage.exists(a.storage_key):
+    if a and a.kind == "client_brochure":
+        if scope is None or (scope == "public" and not _brochure_is_live(db, a.id)):
+            raise HTTPException(404, "This brochure is not available")
+        name = a.original_name or storage.brochure_filename(None, a.mime)
+        key, mime = a.storage_key, a.mime
+        db.commit()  # release this request's connection BEFORE storage opens its own (see below)
+        try:
+            data = storage.read_bytes(key)
+        except FileNotFoundError as e:
+            raise HTTPException(404, "Not found") from e
+        return Response(data, media_type=mime, headers={
+            "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": storage.content_disposition("attachment" if dl else "inline", name),
+            "Cross-Origin-Resource-Policy": "same-origin"})
+    if not a:
         raise HTTPException(404, "Not found")
     if get_settings().storage_backend == "s3":
+        if not storage.exists(a.storage_key):
+            raise HTTPException(404, "Not found")
         return RedirectResponse(storage.signed_url(a.id, a.storage_key, a.mime, seconds=300))
     headers = {"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"}
     if a.mime == "application/pdf":
         headers["Content-Disposition"] = f'attachment; filename="{a.kind}-{a.id.hex[:8]}.pdf"'
-    return Response(storage.read_bytes(a.storage_key), media_type=a.mime, headers=headers)
+    key, mime = a.storage_key, a.mime
+    # With STORAGE_BACKEND=database the bytes are read through a second session. Holding this request's pooled
+    # connection meanwhile let simultaneous downloads take every connection and wait on each other (pool timeout).
+    db.commit()
+    try:
+        data = storage.read_bytes(key)
+    except FileNotFoundError as e:
+        raise HTTPException(404, "Not found") from e
+    return Response(data, media_type=mime, headers=headers)
 
 
 @router.delete("/media/{asset_id}", status_code=204)
@@ -135,6 +177,8 @@ def _detach(db: Session, asset_id: uuid.UUID) -> None:
                .values(card_front_asset_id=None))
     db.execute(update(VisitingCardDetails).where(VisitingCardDetails.card_back_asset_id == asset_id)
                .values(card_back_asset_id=None))
+    db.execute(update(VisitingCardDetails).where(VisitingCardDetails.brochure_asset_id == asset_id)
+               .values(brochure_asset_id=None))
     db.execute(update(Company).where(Company.logo_asset_id == asset_id).values(logo_asset_id=None))
     db.execute(update(CardDesign).where(CardDesign.pdf_asset_id == asset_id).values(pdf_asset_id=None))
     db.query(GalleryItem).filter(GalleryItem.asset_id == asset_id).delete()

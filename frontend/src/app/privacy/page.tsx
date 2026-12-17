@@ -13,8 +13,25 @@ export default function PrivacyPage() {
         <ul>
           <li>Client details that Sofzenix enters from a client&apos;s visiting card (name, designation, company, contact
             details and address), and the uploaded card images.</li>
+          <li>Optional files a client provides to Sofzenix for their profile: a photograph and a company brochure.</li>
+          <li>Details sent through the website form (see below).</li>
           <li>The Sofzenix administrator&apos;s account: name, email and a salted Argon2id password hash.</li>
           <li>Visit and QR scan statistics. Visitors are counted with a daily-rotating hash; IP addresses are not stored with them.</li>
+        </ul>
+      </section>
+      <section id="website-form">
+        <h2>Website form (&ldquo;Get Your Card&rdquo;)</h2>
+        <ul>
+          <li>We store the details you type in the form, the card design you choose, your notes, and when you agreed to
+            this notice.</li>
+          <li>We use them to review your request, contact you about it and prepare your card and digital profile.</li>
+          <li>Only the Sofzenix administrator can see them. Sending the form publishes nothing: your profile becomes
+            public only after Sofzenix has reviewed and published it. Your notes are never published.</li>
+          <li>To limit spam we keep a scrambled code derived from your network address that changes every day. The address
+            itself is not stored.</li>
+          <li>Details are kept until Sofzenix deletes them. Contact Sofzenix through{" "}
+            <a href="https://www.sofzenix.com/" className="underline underline-offset-4">www.sofzenix.com</a> to have yours
+            corrected or deleted.</li>
         </ul>
       </section>
       <section>

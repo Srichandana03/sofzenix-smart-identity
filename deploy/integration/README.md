@@ -6,7 +6,7 @@ print vendor.
 
 | Service | Image | Role | Reachable from the host |
 |---|---|---|---|
-| db | `postgres:16-alpine` | application DB `sofzenix` plus disposable `sofzenix_test` and `sofzenix_migrations` | no (internal-only network) |
+| db | `mysql:8.4` | application DB `sofzenix` (user `sofzenix_app`, never root) plus disposable `sofzenix_test`, `sofzenix_migrations` and `sofzenix_restore` | no (internal-only network) |
 | clamav | `clamav/clamav:stable` | clamd malware scanning; signatures kept current by freshclam in a volume | no |
 | mailpit | `axllent/mailpit` | SMTP test inbox (captures mail, delivers nothing outside) | inbox UI `127.0.0.1:8025` |
 | s3 | `chrislusf/seaweedfs` | S3-compatible object storage, private buckets `sofzenix-it` and `sofzenix-it-test` | through Caddy only (presigned URLs) |
@@ -15,7 +15,7 @@ print vendor.
 | scheduler | backend image | `python -m app.jobs reconcile` loop; healthy while the last run succeeded recently | no |
 | frontend | `sofzenix-it/frontend:local` | Next.js standalone, read-only root filesystem | no |
 | caddy | `caddy:2-alpine` | `/api/*` to FastAPI, `/sofzenix-it/*` to S3 (presigned downloads), the rest to Next.js | `127.0.0.1:8088` |
-| backup | `postgres:16-alpine` | `deploy/backup.sh` at start and nightly; `restore.sh` for drills | no |
+| backup | `mysql:8.4` | `deploy/backup.sh` (mysqldump) at start and nightly; `restore.sh` for drills | no |
 | tests (profile `tools`) | `sofzenix-it/backend-test:local` | pytest with the backend source mounted **read-only** | no |
 
 MinIO no longer publishes container images on Docker Hub, so SeaweedFS (Apache-2.0) is the S3-compatible service.
@@ -30,7 +30,7 @@ this configuration is refused, and the only reasons given are mock payments and 
 ```sh
 sh deploy/integration/it.sh up        # creates deploy/integration/.env (random local secrets, gitignored), builds, starts, waits
 sh deploy/integration/it.sh status
-sh deploy/integration/it.sh test      # migrations round trip + full suite on PostgreSQL + ClamAV/SMTP/S3 tests
+sh deploy/integration/it.sh test      # migrations round trip + full suite on MySQL + ClamAV/SMTP/S3 tests
 sh deploy/integration/it.sh e2e       # Playwright against http://localhost:8088 (MFA on, mail read from Mailpit)
 sh deploy/integration/it.sh backup    # backup now + restore drill into sofzenix_restore
 sh deploy/integration/it.sh down      # stop (keeps data)

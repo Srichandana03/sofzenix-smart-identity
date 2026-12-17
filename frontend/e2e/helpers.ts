@@ -10,7 +10,9 @@ import { expect, request as pwRequest, type APIRequestContext, type APIResponse,
  */
 export const BASE = process.env.E2E_BASE_URL ?? "http://localhost:3000";
 export const DEMO_PASSWORD = "Demo!2345678";
-export const ADMIN = { email: "admin@sofzenix.local", password: process.env.E2E_ADMIN_PASSWORD ?? "ChangeMe!Admin123" };
+// The administrator the tests sign in as; create it first (docs/TESTING.md) and pass its password in E2E_ADMIN_PASSWORD.
+if (!process.env.E2E_ADMIN_PASSWORD) throw new Error("Set E2E_ADMIN_PASSWORD to the password of admin@sofzenix.local (docs/TESTING.md)");
+export const ADMIN = { email: "admin@sofzenix.local", password: process.env.E2E_ADMIN_PASSWORD };
 export const USERS = {
   asha: "asha@example.com",
   vikram: "vikram@example.com",

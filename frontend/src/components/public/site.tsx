@@ -14,9 +14,10 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { COMMERCE_ENABLED, PUBLIC_SIGNUP_ENABLED } from "@/lib/features";
 import { cn } from "@/lib/utils";
 import { ButtonLink } from "@/components/public/button-link";
+import { PremiumFooter, PremiumHeader } from "@/components/site/chrome";
 
 // Marketing pages belong to the switched-off commercial scope (src/lib/features.ts).
-const NAV_LINKS = !COMMERCE_ENABLED ? [] : [
+const NAV_LINKS = [
   { href: "/visiting-cards", label: "Visiting cards" },
   { href: "/resumes", label: "Resumes" },
   { href: "/templates", label: "Templates" },
@@ -44,7 +45,12 @@ function NavItems({ onNavigate, className, linkClass }: { onNavigate?: () => voi
   );
 }
 
+/** The public website's header; the switched-off commercial scope keeps its own. */
 export function SiteHeader() {
+  return COMMERCE_ENABLED ? <CommerceHeader /> : <PremiumHeader />;
+}
+
+function CommerceHeader() {
   const { me } = useAuth();
   const [open, setOpen] = useState(false);
   return (
@@ -61,7 +67,7 @@ export function SiteHeader() {
           <ButtonLink className="hidden sm:inline-flex" href={homeFor(me)}>Go to dashboard</ButtonLink>
         ) : (
           <>
-            <ButtonLink variant="ghost" className="hidden font-medium text-[#6b521c] hover:text-[#3d2e0d] sm:inline-flex" href="/login">{PUBLIC_SIGNUP_ENABLED ? "Sign in" : "Administrator sign in"}</ButtonLink>
+            <ButtonLink variant="ghost" className="hidden font-medium text-[#6b521c] hover:text-[#3d2e0d] sm:inline-flex" href="/login">{PUBLIC_SIGNUP_ENABLED ? "Sign in" : "Admin Sign In"}</ButtonLink>
             {PUBLIC_SIGNUP_ENABLED && <ButtonLink className="hidden sm:inline-flex" href="/register">Get started</ButtonLink>}
           </>
         )}
@@ -82,7 +88,7 @@ export function SiteHeader() {
                 ) : (
                   <>
                     {PUBLIC_SIGNUP_ENABLED && <ButtonLink className="h-11" href="/register" onClick={() => setOpen(false)}>Get started free</ButtonLink>}
-                    <ButtonLink variant="outline" className="h-11" href="/login" onClick={() => setOpen(false)}>{PUBLIC_SIGNUP_ENABLED ? "Sign in" : "Administrator sign in"}</ButtonLink>
+                    <ButtonLink variant="outline" className="h-11" href="/login" onClick={() => setOpen(false)}>{PUBLIC_SIGNUP_ENABLED ? "Sign in" : "Admin Sign In"}</ButtonLink>
                   </>
                 )}
               </div>
@@ -95,20 +101,7 @@ export function SiteHeader() {
 }
 
 export function SiteFooter() {
-  if (!COMMERCE_ENABLED) {
-    return (
-      <footer className="border-t border-[#2a2414] bg-[#0b0b0c] text-sm text-[#bba985]">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-8">
-          <Logo light />
-          <p className="flex-1 text-[#8f8162]">Digital visiting cards with permanent QR codes, managed by Sofzenix.</p>
-          <nav aria-label="Legal" className="flex gap-4">
-            <Link href="/privacy" className="hover:text-[#e6d3a3]">Privacy</Link>
-            <Link href="/terms" className="hover:text-[#e6d3a3]">Terms</Link>
-          </nav>
-        </div>
-      </footer>
-    );
-  }
+  if (!COMMERCE_ENABLED) return <PremiumFooter />;
   return (
     <footer className="border-t bg-[#111827] text-sm text-slate-300">
       <div className="mx-auto grid max-w-6xl gap-8 px-4 py-12 sm:grid-cols-2 lg:grid-cols-4">

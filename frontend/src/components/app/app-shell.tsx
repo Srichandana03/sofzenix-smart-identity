@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  BarChart3, Bell, Building2, ClipboardCheck, CreditCard, FilePlus2, FileText, FileUser, Home, IdCard, LayoutDashboard, LogOut,
+  BarChart3, Bell, Building2, ClipboardCheck, CreditCard, FilePlus2, FileText, FileUser, Home, IdCard, Inbox, LayoutDashboard, LogOut,
   Menu, Package, Palette, Printer, QrCode, RotateCcw, Settings, Shield, ShieldCheck, Truck, Upload, UserCog, UserPlus, Users,
   type LucideIcon,
 } from "lucide-react";
@@ -53,7 +53,7 @@ export const NAV: Record<Area, { title: string; items: NavItem[] }> = {
   admin: {
     title: COMMERCE_ENABLED ? "Sofzenix admin" : "Sofzenix",
     items: [
-      // Final client scope: one administrator, six menu entries (Logout is rendered by the sidebar).
+      // Final client scope: one administrator, seven menu entries (Logout is rendered by the sidebar).
       ...(COMMERCE_ENABLED ? [
         { href: "/admin", label: "Dashboard", icon: LayoutDashboard },
         { href: "/admin/cards/new", label: "Add visiting card", icon: UserPlus },
@@ -67,7 +67,8 @@ export const NAV: Record<Area, { title: string; items: NavItem[] }> = {
         { href: "/admin/account", label: "Account settings", icon: UserCog },
       ] : [
         { href: "/admin", label: "Dashboard", icon: LayoutDashboard },
-        { href: "/admin/upload", label: "Upload Visiting Card", icon: Upload },
+        { href: "/admin/clients/new", label: "Add Client", icon: UserPlus },
+        { href: "/admin/submissions", label: "Customer Submissions", icon: Inbox },
         { href: "/admin/clients", label: "Manage Clients", icon: Users },
         { href: "/admin/qr", label: "QR Codes", icon: QrCode },
         { href: "/admin/settings", label: "Settings", icon: Settings },
@@ -128,11 +129,34 @@ function NavLinks({ area, onNavigate }: { area: Area; onNavigate?: () => void })
             >
               <it.icon className={cn("size-4", active && "text-gold")} aria-hidden />
               {it.label}
+              {it.href === "/admin/submissions" && <NewSubmissions />}
             </Link>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+/** Number of unread customer submissions, refreshed on navigation within the console and after a review. */
+function NewSubmissions() {
+  const pathname = usePathname();
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.get<{ new: number }>("/admin/submissions/new-count").then((r) => alive && setN(r.new)).catch(() => {});
+    void load();
+    window.addEventListener("submissions-changed", load);
+    return () => {
+      alive = false;
+      window.removeEventListener("submissions-changed", load);
+    };
+  }, [pathname]);
+  if (!n) return null;
+  return (
+    <span className="ml-auto min-w-5 rounded-full bg-gold px-1.5 text-center text-[11px] font-semibold leading-5 text-[#111827]">
+      {n > 99 ? "99+" : n}<span className="sr-only"> new</span>
+    </span>
   );
 }
 

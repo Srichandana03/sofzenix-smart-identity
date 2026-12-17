@@ -137,6 +137,9 @@ def public_profile(slug: str, request: Request, share: str | None = None,
               "gallery": [{"url": _signed(db, g["asset_id"]), "caption": g.get("caption")}
                           for g in content["sections"].get("gallery", [])]}
     resume = content.get("resume") or {}
+    from app.api.routes.identities import brochure_out  # after privacy filtering: a hidden brochure is not linked
+
+    images["brochure"] = brochure_out(db, (content.get("visiting") or {}).get("brochure_asset_id"), "public")
     return {"result": "ok", "slug": prof.slug, "type": prof.type, "visibility": prof.visibility,
             "noindex": prof.visibility != Visibility.PUBLIC, "content": content, **images,
             "has_resume_file": bool(resume.get("resume_asset_id")), "page_url": qrsvc.profile_page_url(prof.slug),

@@ -1,10 +1,10 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, JSONType, OrderStatus, PaymentStatus, Timestamps, UUIDPk, utcnow
+from app.models.base import Base, JSONType, OrderStatus, PaymentStatus, Timestamps, UTCDateTime, UUIDPk, utcnow
 from app.models.identity import User
 
 
@@ -54,8 +54,8 @@ class Order(UUIDPk, Timestamps, Base):
     payment_status: Mapped[str] = mapped_column(String(24), default="unpaid", index=True)
     customer_notes: Mapped[str | None] = mapped_column(Text)
     admin_notes: Mapped[str | None] = mapped_column(Text)
-    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    cancelled_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     cancel_reason: Mapped[str | None] = mapped_column(Text)
 
     user: Mapped[User] = relationship(lazy="joined")
@@ -103,7 +103,7 @@ class Payment(UUIDPk, Timestamps, Base):
     method: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(24), default=PaymentStatus.CREATED, index=True)
     failure_reason: Mapped[str | None] = mapped_column(Text)
-    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     raw: Mapped[dict] = mapped_column(JSONType, default=dict)
 
     order: Mapped[Order] = relationship(back_populates="payments")
@@ -126,7 +126,7 @@ class Invoice(UUIDPk, Base):
     order_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("orders.id", ondelete="RESTRICT"), unique=True)
     invoice_number: Mapped[str] = mapped_column(String(32), unique=True)
     pdf_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("media_assets.id", ondelete="SET NULL"))
-    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    issued_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class OrderStatusHistory(UUIDPk, Base):
@@ -137,7 +137,7 @@ class OrderStatusHistory(UUIDPk, Base):
     new_status: Mapped[str] = mapped_column(String(24))
     actor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
     remarks: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class WebhookEvent(UUIDPk, Base):
@@ -148,4 +148,4 @@ class WebhookEvent(UUIDPk, Base):
     event_type: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict] = mapped_column(JSONType)
     result: Mapped[str | None] = mapped_column(String(32))
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)

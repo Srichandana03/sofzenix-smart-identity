@@ -334,6 +334,10 @@ def issue_invoice(db: Session, order: Order) -> Invoice:
         # Invoice numbers are sequential per year: serialise allocation across concurrent payments (released at
         # commit/rollback). SQLite already serialises writers.
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext('sofzenix.invoice_number'))"))
+    elif db.get_bind().dialect.name == "mysql" and db.scalar(text("SELECT GET_LOCK('sofzenix.invoice_number', 30)")) != 1:
+        # Same on MySQL: a named lock, released when the connection returns to the pool after commit/rollback
+        # (db.session: RELEASE_ALL_LOCKS on reset).
+        raise RuntimeError("could not allocate an invoice number (lock timeout)")
     seq = (db.scalar(select(func.count()).select_from(Invoice).where(Invoice.invoice_number.like(f"INV-{year}-%"))) or 0) + 1
     inv = Invoice(order_id=order.id, invoice_number=f"INV-{year}-{seq:06d}")
     db.add(inv)

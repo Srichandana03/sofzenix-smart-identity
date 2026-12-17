@@ -3,12 +3,12 @@
 # the source is bind-mounted read-only at /src, so the image never contains or modifies local databases.
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
-RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt requirements-dev.txt /tmp/req/
-RUN pip install -r /tmp/req/requirements-dev.txt
+# (no database client package: tests talk to MySQL through PyMySQL)
+COPY requirements.txt requirements-dev.txt constraints.txt /tmp/req/
+RUN pip install -r /tmp/req/requirements-dev.txt -c /tmp/req/constraints.txt
 # OCR models (same configuration as app/services/ocr.py), fetched at build time: the runner user cannot write site-packages.
-COPY app/services/ocr.py /tmp/ocr/ocr.py
-RUN cd /tmp/ocr && python ocr.py --warm && rm -rf /tmp/ocr
+COPY app /tmp/ocr/app
+RUN cd /tmp/ocr && python -m app.services.ocr --warm && rm -rf /tmp/ocr
 RUN useradd --create-home --uid 10001 tester
 USER tester
 WORKDIR /src

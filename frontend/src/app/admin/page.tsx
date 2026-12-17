@@ -1,6 +1,6 @@
 "use client";
 
-import { FileUser, IdCard, Plus, QrCode, Upload, Users } from "lucide-react";
+import { FileUser, IdCard, Inbox, Plus, QrCode, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 
 import { ErrorState, Loading, PageHeader, Stat, useApi } from "@/components/app/common";
@@ -9,10 +9,11 @@ import { LinkButton, Section } from "@/components/console/ui";
 import { api } from "@/lib/api";
 import { COMMERCE_ENABLED } from "@/lib/features";
 import { date } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 type Counts = { total: number; published: number; draft: number; inactive: number };
 type Stats = { visiting: Counts; resume: Counts; scans_30d: number; qr_codes: number; recent: IdentitySummary[];
-  public_web_url: string; qr_warning: string | null };
+  public_web_url: string; qr_warning: string | null; submissions_new: number };
 
 export default function AdminOverview() {
   const s = useApi(() => api.get<Stats>("/admin/identities/stats"));
@@ -60,6 +61,14 @@ function ClientDashboard({ d }: { d: Stats }) {
   return (
     <div className="space-y-6">
       <PageHeader title="Dashboard" description="Clients' visiting cards, their Sofzenix links and QR codes." />
+      <Link href={d.submissions_new ? "/admin/submissions?status=new" : "/admin/submissions"} data-testid="new-submissions"
+            className={cn("flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border p-4 transition-colors", d.submissions_new ? "border-gold bg-gold/10 hover:bg-gold/20" : "bg-card hover:bg-muted")}>
+        <Inbox className="size-5 text-gold-ink" aria-hidden />
+        <span className="font-medium">{d.submissions_new === 0 ? "No new customer submissions"
+          : `${d.submissions_new} new customer ${d.submissions_new === 1 ? "submission" : "submissions"}`}</span>
+        <span className="text-sm text-muted-foreground">{d.submissions_new ? "waiting for your review" : "Requests sent from the website appear here"}</span>
+        <span className="ml-auto text-sm font-medium underline underline-offset-4">Open Customer Submissions</span>
+      </Link>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Clients" value={d.visiting.total} hint={`${d.visiting.published} published · ${d.visiting.draft} not published`} />
         <Stat label="Published" value={d.visiting.published} />
@@ -67,12 +76,12 @@ function ClientDashboard({ d }: { d: Stats }) {
         <Stat label="QR scans, last 30 days" value={d.scans_30d} />
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
-        <LinkButton href="/admin/upload" className="h-11"><Upload aria-hidden /> Upload Visiting Card</LinkButton>
+        <LinkButton href="/admin/clients/new" className="h-11"><UserPlus aria-hidden /> Add Client</LinkButton>
         <LinkButton href="/admin/clients" variant="outline" className="h-11"><Users aria-hidden /> Manage Clients</LinkButton>
         <LinkButton href="/admin/qr" variant="outline" className="h-11"><QrCode aria-hidden /> QR Codes</LinkButton>
       </div>
       <Section title="Recently updated clients">
-        {recent.length === 0 ? <p className="text-sm text-muted-foreground">No clients yet. Upload the first visiting card.</p> : (
+        {recent.length === 0 ? <p className="text-sm text-muted-foreground">No clients yet. Add the first client.</p> : (
           <ul className="divide-y">
             {recent.map((x) => (
               <li key={x.id} className="flex flex-wrap items-center gap-3 py-2.5">

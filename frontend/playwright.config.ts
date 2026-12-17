@@ -5,15 +5,15 @@ import { defineConfig, devices } from "@playwright/test";
  * helpers complete TOTP with the dev-only demo secret and read mailed links from the SQLite dev DB, see
  * E2E_DB_PATH), frontend on :3000 (`npm run build && npm start`, or `npm run dev`). Set E2E_BASE_URL otherwise.
  *
- * Default: the revised client scope (e2e/revised.spec.ts; commercial features off). E2E_COMMERCE=1 runs the retained
+ * Default: the revised client scope (e2e/revised.spec.ts and premium.spec.ts; commercial features off). E2E_COMMERCE=1 runs the retained
  * commercial-scope suites instead, against a stack built and started with COMMERCE_ENABLED / PUBLIC_SIGNUP_ENABLED
  * (and NEXT_PUBLIC_*) set to true.
  */
 const COMMERCE = process.env.E2E_COMMERCE === "1";
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: COMMERCE ? undefined : ["revised.spec.ts"],
-  testIgnore: COMMERCE ? ["revised.spec.ts"] : undefined,
+  testMatch: COMMERCE ? undefined : ["revised.spec.ts", "premium.spec.ts", "photo-crop.spec.ts"],
+  testIgnore: COMMERCE ? ["revised.spec.ts", "premium.spec.ts"] : undefined,
   outputDir: "./e2e/test-results",
   fullyParallel: false,
   workers: 1,

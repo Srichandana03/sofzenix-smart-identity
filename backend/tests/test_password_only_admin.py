@@ -120,6 +120,37 @@ def test_seed_never_adds_a_second_administrator(db, revised, monkeypatch, make_u
     assert db.scalar(select(Product)) is None
 
 
+def test_no_default_administrator_or_known_password_is_shipped(db, revised, monkeypatch):  # noqa: F811
+    """Out of the box (no SEED_ADMIN_* set) seeding creates no account at all, and the password published in early
+    development examples is refused in production."""
+    from app import seed as seed_mod
+    defaults = Settings(_env_file=None)
+    assert defaults.seed_admin_email == "" and defaults.seed_admin_password == ""
+    monkeypatch.setattr(revised, "seed_admin_email", defaults.seed_admin_email)
+    monkeypatch.setattr(revised, "seed_admin_password", defaults.seed_admin_password)
+    seed_mod.seed()
+    db.expire_all()
+    from app.models import Role, UserRole
+    admins = select(User).join(UserRole, UserRole.user_id == User.id).join(Role, Role.id == UserRole.role_id).where(
+        Role.name == RoleName.ADMIN)
+    assert db.scalar(admins) is None
+    assert any("SEED_ADMIN_PASSWORD" in p for p in Settings(_env_file=None, app_env="production",
+                                                          seed_admin_password="ChangeMe!Admin123").production_problems())
+
+
+def test_a_failed_handover_leaves_the_administrator_untouched(db, revised, monkeypatch, make_user, capsys):  # noqa: F811
+    """create-admin --replace with an unacceptable password stops before demoting or reporting anything."""
+    from app import admin_cli
+    old = _admin(db, make_user, email="current-admin@example.com")
+    monkeypatch.setenv("ADMIN_PASSWORD", "short1")
+    with pytest.raises(SystemExit, match="at least 12"):
+        admin_cli.main(["create-admin", "--email", "next-admin@example.com", "--name", "Next", "--replace"])
+    assert "removed" not in capsys.readouterr().out
+    db.expire_all()
+    assert RoleName.ADMIN in db.get(User, old.id).roles
+    assert not db.scalar(select(User).where(User.email == "next-admin@example.com"))
+
+
 SHORT = SHORT1 = "Shortpw123"  # 10 characters with letters and numbers: too short for the administrator
 
 
